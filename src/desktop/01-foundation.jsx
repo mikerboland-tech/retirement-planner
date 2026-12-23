@@ -50,6 +50,8 @@ const {
   computeProjections, compareClaimingScenarios,
   conversionCostComponents, conversionCostAudit, topMarginalBracket,
   computeTaxReturn, buildTaxSituation, compareTraditionalVsRoth,
+  parsePaystub, paystubMedicareCheck, withPaystub,
+  currentYearIsEmpty, startNextTaxYear, switchTaxYear, currentYearSliceFor, ageInTaxYear,
   projectPayrollYearEnd, marginalRateOn, saltCapFor, projectedWithdrawalRate,
   detailedCurrentYearDecision, irmaaTierOptions, irmaaTierCeiling, IRMAA_TIER_LOOKBACK_YEARS, nextIRMAAThreshold,
   planAtRetirementAge, streamsAtClaimAges, sandboxScenario,

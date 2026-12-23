@@ -17211,14 +17211,14 @@ section('P157 — official 2027 figures, and each figure grown at its own index'
     survivorModelEnabled: false, healthcareModel: 'none', ltcModel: 'none', rothConversionBracket: '22%' };
   const accts = [
     { id: 1, name: 'IRA', type: 'traditional_ira', owner: 'me', balance: 2000000, contribution: 0, cagr: 0.05, startAge: 66, stopAge: 66, contributor: 'me' },
-    { id: 2, name: 'Brok', type: 'brokerage', owner: 'joint', balance: 1500000, contribution: 0, cagr: 0.05, startAge: 66, stopAge: 66, contributor: 'me', costBasisPercent: 1 },
+    { id: 2, name: 'Brok', type: 'brokerage', owner: 'joint', balance: 400000, contribution: 0, cagr: 0.05, startAge: 66, stopAge: 66, contributor: 'me', costBasisPercent: 1 },
     { id: 3, name: 'Roth', type: 'roth_ira', owner: 'me', balance: 1000, contribution: 0, cagr: 0.05, startAge: 66, stopAge: 66, contributor: 'me' }];
   const ss = [];
   const rows = engine.computeProjections(pi, accts, ss, [], [], [], 2027, {});
   const y27 = rows.find(r => r.year === 2027);
   ok(y27.rothConversion > 0, '(the plan converts in 2027)');
   const ordinaryTaxable = y27.taxableIncome - y27.federalDeduction - (y27.realizedCapitalGains || 0) - (y27.brokerageDividends || 0);
-  approx(ordinaryTaxable, 218250, 'a 2027 conversion fills the 22% bracket to its published $218,250 edge', 0.01);
+  approx(ordinaryTaxable, 218250, 'a 2027 conversion fills the 22% bracket to its published $218,250 edge', 0.0001);
 
   // A plan started in 2027 and the same year inside a 2026 plan see the
   // same tax tables.
@@ -17394,6 +17394,165 @@ section('P160 — the turn of the year, and never saving over a plan');
   eq(read('[1]').problem, 'unreadable', 'and one that is not a plan');
   eq(read('{"accounts":[').raw, '{"accounts":[', 'with the stored text kept');
   eq(read('{"schemaVersion":6,"uiMode":"simple"}').data.uiMode, 'simple', 'a good one loads');
+}
+
+// ════════════════════════════════════════════════════════════════════════════
+section('P161 — a Roth conversion draws exactly the tax it causes');
+{
+  const plan = (o = {}, accts = {}) => {
+    const pi = { ...engine.DEFAULT_PLAN_INFO, myAge: 62, spouseAge: 62, myBirthYear: 1964, spouseBirthYear: 1964, myRetirementAge: 62,
+      spouseRetirementAge: 62, filingStatus: 'married_joint', state: 'Texas', desiredRetirementIncome: 90000, legacyAge: 80,
+      inflationRate: 0.025, survivorModelEnabled: false, healthcareModel: 'none', ltcModel: 'none', rothConversionBracket: '22%', ...o };
+    const a = (id, type, balance) => ({ id, name: type, type, owner: 'me', balance, contribution: 0, cagr: 0.05, startAge: 62, stopAge: 62, contributor: 'me', costBasisPercent: 0.6 });
+    return computeProjections(pi, [a(1, 'traditional_ira', accts.ira ?? 1.5e6), a(2, 'roth_ira', 2e5), a(3, 'brokerage', accts.brokerage ?? 6e5)],
+      [{ id: 1, type: 'social_security', owner: 'me', name: 'SS', amount: 30000, startAge: 67, endAge: 120, cola: 0.025 }], [], [], [], 2026, {});
+  };
+  // Net income against spending, not the engine's own residual.
+  const worst = (rows) => rows.filter(r => r.rothConversion > 0 && r.portfolioWithdrawal > r.rmd + 1)
+    .reduce((m, r) => Math.max(m, Math.abs(r.netIncome - r.desiredIncome - r.healthcareExpense - r.recurringExpenses)), 0);
+  Object.keys(engine.STATE_TAX_CONFIG).forEach(state => {
+    const w = Math.max(...['withdrawal', 'brokerage'].map(rothConversionTaxSource => worst(plan({ state, rothConversionTaxSource }))));
+    ok(w <= 25, `${state}: spending is met in every conversion year, off by $${w}`);
+  });
+  ok(worst(plan({ charitableGivingPercent: 8, myAge: 71, spouseAge: 71, myBirthYear: 1955, spouseBirthYear: 1955, myRetirementAge: 71 })) <= 25, 'with charitable giving from the IRA');
+  ok(worst(plan({ myAge: 55, spouseAge: 55, myBirthYear: 1971, spouseBirthYear: 1971, myRetirementAge: 55, rothConversionStartAge: 55, rothConversionEndAge: 62 })) <= 25, 'with the early-withdrawal penalty');
+  ok(worst(plan({ withdrawalPriority: ['brokerage', 'pretax', 'roth'] })) <= 25, 'spending brokerage first');
+
+  // "Brokerage first" with nothing in the brokerage account still pays its bill.
+  const dry = plan({ rothConversionTaxSource: 'brokerage' }, { brokerage: 1000 });
+  ok(dry[1].rothConversion > 0 && dry[1].conversionTaxWithdrawal > 0, 'an empty brokerage account passes the bill on');
+  ok(worst(dry) <= 25, 'rather than taking it out of spending');
+}
+
+section('P162 — reading a paystub');
+{
+  const { STUB, items, right } = require('./paystub-fixture.cjs');
+  const s = engine.parsePaystub([items(STUB)]);
+  eq(s.ok, true, 'the stub is read');
+  eq(s.payDate, '2026-08-14', 'pay date');
+  eq(s.payFrequency, 'biweekly', 'pay frequency');
+  eq(s.employer, 'Example Widgets LLC', 'employer');
+  const want = { grossPay: 68680, fedWithheld: 7000, stateWithheld: 2600, medicareWithheld: 978.61, preTax401kTraditional: 6800,
+    roth401k: 1700, employerMatch: 2720, hsa: 850, section125Health: 340 };
+  Object.keys(want).forEach(k => eq(s.ytd[k], want[k], `${k} is the year-to-date figure`));
+  eq(s.notes[0].amount, 680, 'pay for declining medical cover is counted as pay, and said so');
+  eq(s.medicareCheck.agrees, true, 'the figures reproduce the Medicare withheld');
+  eq(engine.paystubMedicareCheck({ ...s.ytd, section125Health: 5000 }).agrees, false, 'and a misread line would not');
+  ok(s.unused.some(u => u.label === 'Union dues'), 'a deduction it does not use is listed');
+  ok(s.unused.every(u => u.value > 0), '(with its own sign)');
+
+  // Soft hyphens as minus signs, which is how one payroll system prints them.
+  const soft = engine.parsePaystub([items(STUB.map(([t, x, y]) => [t.replace(/-/g, '\u00ad'), x, y]))]);
+  eq(JSON.stringify(soft.ytd), JSON.stringify(s.ytd), 'soft hyphens read as minus signs');
+  ok(require('fs').readFileSync(require('path').join(__dirname, '..', 'vendor/pdf.worker.min.mjs'), 'utf8').includes('isInvisibleFormatMark:!!n?.[3]&&"\\xad"!==e'),
+    'and the vendored PDF reader passes them through (see vendor/README.md)');
+
+  // The other common shape: earnings and taxes on the left, deductions on the
+  // right, everything taken out printed as a negative, dates in a heading.
+  const two = [['Sample University', 40, 30], ['Period Start', 40, 50], ['Period End', 140, 50], ['Check Date', 260, 50],
+    ['06/01/2026', 40, 62], ['06/15/2026', 140, 62], ['06/20/2026', 260, 62],
+    ['Earnings', 40, 90], ['Current', 130, 90], ['YTD', 222, 90], ['Deductions', 300, 90], ['Current', 420, 90], ['YTD', 522, 90],
+    ['Salary', 40, 104], right('5,000.00', 172, 104), right('60,000.00', 240, 104), ['403(b)', 300, 104], right('-500.00', 462, 104), right('-6,000.00', 540, 104),
+    ['Medical', 300, 118], right('-100.00', 462, 118), right('-1,200.00', 540, 118),
+    ['Taxes', 40, 132],
+    ['Federal Income Tax', 40, 146], right('-600.00', 240 - 50, 146), right('-7,200.00', 240, 146),
+    ['Medicare', 40, 160], right('-71.05', 190, 160), right('-852.60', 240, 160),
+    ['CA State Tax', 40, 174], right('-200.00', 190, 174), right('-2,400.00', 240, 174)];
+  const b = engine.parsePaystub([items(two)]);
+  eq(b.payDate, '2026-06-20', 'the check date, not the period’s');
+  eq(b.payFrequency, 'semimonthly', 'frequency worked out from the pay period');
+  eq(b.ytd.grossPay, 60000, 'gross added up from the earnings');
+  eq(b.ytd.preTax401kTraditional, 6000, 'deductions beside them stay apart');
+  eq(b.ytd.section125Health, 1200, 'a column of negatives is still a column of deductions');
+  eq(b.ytd.fedWithheld, 7200, 'federal'); eq(b.ytd.stateWithheld, 2400, 'state');
+  eq(b.medicareCheck.agrees, true, 'and it checks out');
+
+  // A school district's: codes in front, labels cut short, a pension, a fringe
+  // benefit outside gross pay, leave balances below, and no pay frequency.
+  const line = (code, label, y, cur, ytd) => [right(code, 330, y), [label, 336, y], right(cur, 480, y), right(ytd, 570, y)];
+  const three = [['Sample County Schools', 200, 20], ['PAY PERIOD ENDED', 330, 40], ['CHECK DATE', 450, 40],
+    ['12/31/2026', 330, 52], ['12/18/2026', 450, 52],
+    ['EARNINGS', 40, 70], ['CURRENT AMT', 150, 70], ['YTD AMOUNT', 230, 70], ['TYPE', 306, 70], ['DEDUCTION DESCRIPTION', 336, 70], ['CURRENT AMT', 414, 82], ['YTD AMOUNT', 510, 70],
+    ['TEACHER', 40, 94], right('5,833.33', 216, 94), right('70,000.00', 290, 94), ...line('2', 'STATEPLAN Health', 94, '250.00', '3,000.00'),
+    ...line('11', 'FEDERAL TA', 106, '120.00', '1,500.00'), ...line('12', 'SOCIAL', 118, '346.79', '4,161.44'),
+    ...line('13', 'MEDICARE', 130, '81.10', '973.24'), ...line('14', 'STATE TAX', 142, '130.00', '1,600.00'),
+    ['GROSS PAY', 80, 154], right('5,833.33', 216, 154), right('70,000.00', 290, 154), ...line('16', 'Retirement', 154, '437.50', '5,250.00'),
+    ['FRINGE BENEFIT', 60, 166], right('10.00', 216, 166), right('120.00', 290, 166), ...line('43', 'RSA1', 166, '1,000.00', '12,000.00'),
+    ['LEAVE DESCRIPTION', 40, 178], ['BALANCE', 170, 178], ['TAKEN', 240, 178], ...line('95', 'ROTH', 178, '0.00', '900.00'),
+    ['SICK', 40, 190], right('20.25', 216, 190), right('5.50', 290, 190)];
+  const c = engine.parsePaystub([items(three)]);
+  const school = { grossPay: 70120, section125Health: 3000, otherPreTax: 5250, preTax401kTraditional: 12000, roth401k: 900,
+    fedWithheld: 1500, ssWithheld: 4161.44, medicareWithheld: 973.24, stateWithheld: 1600 };
+  Object.keys(school).forEach(k => eq(c.ytd[k], school[k], `school stub: ${k}`));
+  eq(c.medicareCheck.agrees, true, 'the fringe benefit is counted because Medicare says it was taxed');
+  eq(c.payFrequency, 'monthly', 'twelve checks’ worth by December is monthly');
+  eq(c.frequencyInferred, true, 'and it says that was worked out');
+  eq(c.employer, 'Sample County Schools', 'the district is the employer');
+  const t = engine.projectPayrollYearEnd(engine.withPaystub({ id: 1, ytd: {}, remainder: {} }, c), { taxYear: 2026, age: 50 });
+  eq(t.periodsRemaining, 0, 'December’s is the last monthly check');
+  eq(t.projected.fedTaxableWages, 70120 - 3000 - 5250 - 12000, 'the pension lowers income-tax wages');
+  eq(t.projected.medicareWages, 70120 - 3000, 'and not Medicare’s');
+  const mid = engine.projectPayrollYearEnd({ ytd: { grossPay: 30000, otherPreTax: 2250 }, asOfDate: '2026-06-30', asOfIsPayDate: true, payFrequency: 'monthly' }, { taxYear: 2026, age: 50 });
+  eq(mid.projected.fedTaxableWages, 60000 - 4500, 'and it carries on for the rest of the year');
+
+  eq(engine.parsePaystub([]).ok, false, 'an empty file is not a paystub');
+  eq(engine.parsePaystub([items([['Dear customer', 40, 40], ['Total due 40.00', 40, 60]])]).ok, false, 'nor is a letter');
+
+  // ── Counting checks from a payday ────────────────────────────────────────
+  const count = (d, f, y = 2026) => { const c = engine.payScheduleFrom(d, f, y); return c && `${c.elapsed}/${c.remaining}`; };
+  eq(count('2026-12-18', 'biweekly'), '26/0', 'December 18 is the last biweekly payday when the next is January 1');
+  eq(count('2026-08-14', 'biweekly'), '17/9', 'mid-year');
+  eq(count('2026-01-01', 'biweekly'), '1/26', 'a year can have 27');
+  eq(count('2026-12-25', 'weekly'), '52/0', 'weekly'); eq(count('2026-06-15', 'semimonthly'), '11/13', 'twice a month');
+  eq(count('2026-06-30', 'monthly'), '6/6', 'monthly'); eq(count('2025-12-18', 'biweekly'), null, 'another year does not count');
+
+  const row = engine.withPaystub({ id: 1, owner: 'me', ytd: {}, remainder: { deferralPercent: 10, payPeriodsElapsed: 3, perPeriodGross: 9 } }, s);
+  const p = engine.projectPayrollYearEnd(row, { taxYear: 2026, age: 50 });
+  eq(p.periodsRemaining, 9, 'nine checks to go');
+  approx(p.perPeriodGross, 68680 / 17, 'at the average so far', 1e-9);
+  approx(p.projected.grossPay, 68680 / 17 * 26, 'for the rest of the year', 1e-9);
+  eq(JSON.stringify(row.remainder), '{"deferralPercent":10}', 'a chosen deferral rate stays; an old count does not');
+  const last = engine.projectPayrollYearEnd({ ...row, remainder: { payPeriodsRemaining: 0 } }, { taxYear: 2026, age: 50 });
+  eq(last.projected.grossPay, 68680, 'the last paycheck of the year adds nothing');
+}
+
+section('P163 — the Current Year tab moves on to the next year');
+{
+  const pi = { ...engine.DEFAULT_PLAN_INFO, myAge: 64, myBirthYear: 1962, spouseAge: 60, spouseBirthYear: 1966, filingStatus: 'married_joint', state: 'Texas' };
+  const cy = { taxYear: 2026, priorYearReturn: { agi: 1, totalTax: 1 }, adjustments: {}, deductions: { mode: 'auto', mortgageInterest: 9000, medicalExpenses: 4000 },
+    otherIncome: { ordinaryDividends: 3000, longTermGain: 50000 }, estimatedPayments: { federal: [1000, 1000, 1000, 1000], state: [0, 0, 0, 0] }, k1s: [],
+    payroll: [{ id: 7, owner: 'me', employerLabel: 'Example', payFrequency: 'biweekly', asOfDate: '2026-12-18', asOfIsPayDate: true,
+      ytd: { grossPay: 130000, preTax401kTraditional: 13000, roth401k: 0, fedWithheld: 15000, section125Health: 2600, hsa: 0 }, remainder: {} }] };
+  const done = engine.computeTaxReturn(engine.buildTaxSituation(cy, pi));
+  const next = engine.startNextTaxYear(cy, pi);
+  eq(next.taxYear, 2027, 'the next year starts');
+  eq(next.priorYearReturn.totalTax, Math.round(done.lines['24'].amount), 'with last year’s tax for the safe harbor');
+  eq(next.priorYearReturn.agi, Math.round(done.lines['11'].amount), 'and its AGI');
+  eq(next.otherIncome.ordinaryDividends + next.deductions.mortgageInterest, 12000, 'what repeats is carried');
+  eq(next.otherIncome.longTermGain + (next.deductions.medicalExpenses || 0) + next.estimatedPayments.federal[0], 0, 'what does not is cleared');
+  const p = engine.projectPayrollYearEnd(next.payroll[0], { taxYear: 2027, age: 65 }).projected;
+  approx(p.grossPay, 130000, 'pay is estimated at last year’s', 1e-6);
+  approx(p.traditional401k, 13000, 'with the same deferral', 1e-6);
+  eq(p.federalWithheld, 15000, 'and withholding'); eq(p.section125Health, 2600, 'and premiums');
+  const stubbed = engine.withPaystub(next.payroll[0], { ytd: { grossPay: 5000 }, payDate: '2027-01-15', payFrequency: 'biweekly' });
+  approx(engine.projectPayrollYearEnd(stubbed, { taxYear: 2027, age: 65 }).projected.grossPay, 5000 / 2 * 27 , 'the first real stub replaces the estimate', 0.05);
+  eq(stubbed.carriedFrom, undefined, 'and the row stops being one');
+
+  const back = engine.switchTaxYear(next, 2026, pi);
+  eq(back.taxYear, 2026, 'last year is still there');
+  eq(JSON.stringify(back.payroll), JSON.stringify(cy.payroll), 'untouched');
+  const edited = { ...back, otherIncome: { ...back.otherIncome, longTermGain: 90000 } };
+  const again = engine.switchTaxYear(edited, 2027, pi);
+  gt(again.priorYearReturn.totalTax, next.priorYearReturn.totalTax, 'finishing last year updates this year’s safe harbor');
+  const own = engine.switchTaxYear({ ...edited, otherYears: { 2027: { ...next, otherYears: undefined, priorYearReturn: { agi: 5, totalTax: 6, fromTab: false } } } }, 2027, pi);
+  eq(own.priorYearReturn.totalTax, 6, 'unless the filed return was typed in');
+  eq(engine.currentYearSliceFor(back, 2027).taxYear, 2027, 'the plan reads 2027 even while 2026 is on screen');
+  eq(engine.currentYearSliceFor(cy, 2027).taxYear, 2026, 'and falls back to what there is');
+
+  eq(engine.ageInTaxYear({ myAge: 65, myBirthYear: TODAY_YEAR - 65 }, 'me', TODAY_YEAR - 1), 64, 'last year’s return uses last year’s age');
+  const { loadedCurrentYear } = runDesktop(['DEFAULT_CURRENT_YEAR', 'loadedCurrentYear'], { BASE_TAX_YEAR: 2026, currentYearIsEmpty: engine.currentYearIsEmpty });
+  eq(loadedCurrentYear(undefined, 2027).taxYear, 2027, 'an unused tab is simply this year’s');
+  eq(loadedCurrentYear(cy, 2027).taxYear, 2026, 'one with figures waits for its owner');
 }
 
 // ── Summary ──────────────────────────────────────────────────────────────────

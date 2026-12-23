@@ -15,6 +15,17 @@ proxies that MITM HTTPS to unpkg.com).
 | `prop-types.min.js`  | https://unpkg.com/prop-types@15/prop-types.min.js                            |
 | `recharts.js`        | https://unpkg.com/recharts@2.10.3/umd/Recharts.js                            |
 | `babel.min.js`       | https://unpkg.com/@babel/standalone/babel.min.js                             |
+| `pdf.min.mjs`, `pdf.worker.min.mjs` | npm `pdfjs-dist@6.5.438`, `legacy/build/` (Apache-2.0)        |
+
+The two `pdf` files read an uploaded paystub in the browser. They are fetched
+only when someone opens one.
+
+`pdf.worker.min.mjs` carries ONE local change. pdf.js drops soft hyphens
+(U+00AD) from extracted text as invisible marks, but some payroll systems print
+them as minus signs, so a negative line read as a positive one. The change is
+`isInvisibleFormatMark:!!n?.[3]&&"\xad"!==e`, where upstream ends at
+`!!n?.[3]`. Repeat it after a refresh; the test suite checks for it. The license
+is in `pdfjs.LICENSE`.
 
 `react.min.js` and `react-dom.min.js` are loaded by both `index.html` and
 `mobile.html`; `react-is`, `prop-types` and `recharts` are desktop-only.

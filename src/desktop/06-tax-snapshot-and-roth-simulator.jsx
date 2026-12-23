@@ -980,7 +980,7 @@ function RothStrategyFields({ info, set, suggestedFloor = 0 }) {
                 className={compactInputStyle}
               >
                 <option value="withdrawal">Normal Withdrawal Priority</option>
-                <option value="brokerage">Pay from Brokerage</option>
+                <option value="brokerage">Brokerage First</option>
               </select>
             </div>
             <div>
@@ -1173,7 +1173,7 @@ function RothStrategyFields({ info, set, suggestedFloor = 0 }) {
                 ? ` IRMAA-tier mode converts up to just under that MAGI edge each year, measured against the threshold for the year the surcharge is actually paid.`
                 : (info.rothConversionBracket ? ` Fill-to-bracket mode converts enough each year to fully utilize the ${info.rothConversionBracket} bracket (based on other income).` : '')}
               {info.rothConversionTaxSource === 'brokerage'
-                ? ' Tax on conversions is paid by withdrawing from your brokerage account, preserving pre-tax and Roth balances.'
+                ? ' Tax on conversions is paid from your brokerage accounts, preserving pre-tax and Roth balances. If they run short, the rest follows your withdrawal priority order.'
                 : ' Tax on conversions is covered by the normal withdrawal solver (using your withdrawal priority order), which may pull additional pre-tax funds.'}
               {(info.rothConversionPreTaxFloor || 0) > 0
                 ? ` Conversions stop once your pre-tax balance reaches ${formatCurrency(info.rothConversionPreTaxFloor)} (today's dollars), leaving funds for QCDs and low-bracket withdrawals.`

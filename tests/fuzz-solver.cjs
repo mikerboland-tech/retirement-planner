@@ -4,9 +4,10 @@
 //   node tests/fuzz-solver.cjs 600      more plans (default 220 × 7 strategies)
 //
 // run-tests.cjs checks named cases. This throws a seeded spread of plans at
-// computeProjections — single and married, ages 40–70, five states, with and
+// computeProjections — single and married, ages 40–70, every state, with and
 // without survivor modelling, a spouse still working past the other's
-// retirement, mid-year retirements, Roth conversions, bracket-fill, charitable
+// retirement, mid-year retirements, Roth conversions (by bracket and by amount,
+// taxed from either source, conversion years held to the same $25), charitable
 // QCDs, care costs, the Social Security shortfall, and market shocks — under
 // every withdrawal strategy, and flags any year that:
 //   - throws, or produces a non-finite figure;
@@ -23,6 +24,7 @@ let seed = 12345;
 const r = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
 const pick = (a) => a[Math.floor(r() * a.length)];
 
+const STATES = Object.keys(E.STATE_TAX_CONFIG);
 const issues = {};
 const note = (k, ex) => { issues[k] = issues[k] || { n: 0, ex }; issues[k].n++; };
 let runs = 0, rows = 0;
@@ -34,10 +36,12 @@ for (let t = 0; t < PLANS; t++) {
   const pi = {
     ...E.DEFAULT_PLAN_INFO, myAge, spouseAge: myAge - Math.floor(r() * 8), myRetirementAge: ret, spouseRetirementAge: ret,
     myRetirementMonth: pick([1, 1, 4, 7, 10]),
-    filingStatus: married ? 'married_joint' : 'single', state: pick(['Texas', 'California', 'New York', 'Colorado', 'Illinois']),
+    filingStatus: married ? 'married_joint' : 'single', state: pick(STATES),
     desiredRetirementIncome: 30000 + Math.floor(r() * 150000), legacyAge: 88 + Math.floor(r() * 10), inflationRate: 0.02 + r() * 0.02,
     survivorModelEnabled: married && r() < 0.8, healthcareModel: pick(['none', 'default']), ltcModel: pick(['none', 'default', 'stress']),
-    charitableGivingPercent: r() < 0.2 ? 5 : 0, rothConversionBracket: r() < 0.3 ? '22%' : '',
+    charitableGivingPercent: r() < 0.2 ? 5 : 0, ...pick([{}, {}, { rothConversionBracket: '22%' }, { rothConversionBracket: '24%' }, { rothConversionAmount: 60000 }]),
+    rothConversionTaxSource: pick(['withdrawal', 'brokerage']),
+    withdrawalPriority: pick([undefined, ['brokerage', 'pretax', 'roth'], ['roth', 'brokerage', 'pretax']]),
     withdrawalBracketFill: r() < 0.2 ? '12%' : '',
     ssShortfall: pick(['', '', '', 'oasi', 'combined']),
     strategyRatePct: pick([0.03, 0.04, 0.05]), guardrailFloorPct: r() < 0.3 ? 0.8 : 0,

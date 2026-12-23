@@ -26,3 +26,6 @@ node_modules/
 # Its backup button saves account-evaluator-data.json, which must stay private.
 account-evaluator-data*.json
 *-accounts-data.json
+
+# Paystubs and other personal documents never belong in this public repo
+*.pdf

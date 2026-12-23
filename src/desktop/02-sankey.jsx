@@ -618,6 +618,14 @@ const DEFAULT_CURRENT_YEAR = {
   deductions: { mode: 'auto' },
 };
 
+// Default-merged, so an older plan gains new fields instead of losing the rest.
+// A tab nobody has filled in simply belongs to the present year; one with
+// figures keeps its year until its owner starts the next.
+const loadedCurrentYear = (saved, year = new Date().getFullYear()) => {
+  const cy = { ...DEFAULT_CURRENT_YEAR, ...(saved || {}) };
+  return cy.taxYear < year && currentYearIsEmpty(cy) && !cy.otherYears ? { ...cy, taxYear: year } : cy;
+};
+
 // A blank paystub row. asOfDate defaults to today so the period count is right
 // the moment a row is added.
 const newPayrollRow = (owner = 'me') => ({

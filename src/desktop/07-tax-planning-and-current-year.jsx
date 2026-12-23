@@ -350,7 +350,11 @@ function MoneyField({ label, value, onChange, hint, wide }) {
 // columns are the input, so nothing has to be derived or reconstructed.
 function PayrollRow({ row, onChange, onDelete, projected, hasSpouse }) {
   const [open, setOpen] = React.useState(!row.ytd || !row.ytd.grossPay);
-  const setYtd = (k, v) => onChange({ ...row, ytd: { ...row.ytd, [k]: v } });
+  // Typing this year's first figures replaces the estimate carried from last year.
+  const setYtd = (k, v) => {
+    const { carriedFrom, ...own } = row;
+    onChange({ ...own, ...(carriedFrom ? { remainder: {} } : {}), ytd: { ...row.ytd, [k]: v } });
+  };
   const setRem = (k, v) => onChange({ ...row, remainder: { ...row.remainder, [k]: v } });
 
   return (
@@ -376,10 +380,10 @@ function PayrollRow({ row, onChange, onDelete, projected, hasSpouse }) {
           />
         </div>
         <div>
-          <label className="block text-[11px] text-slate-400 mb-1">Paystub date</label>
+          <label className="block text-[11px] text-slate-400 mb-1">Pay date on the stub</label>
           <input
             type="date" value={row.asOfDate || ''}
-            onChange={(e) => onChange({ ...row, asOfDate: e.target.value })}
+            onChange={(e) => onChange({ ...row, asOfDate: e.target.value, asOfIsPayDate: true })}
             className="bg-slate-900/70 border border-slate-600/50 rounded px-2 py-1.5 text-sm text-slate-100 focus:outline-none focus:ring-1 focus:ring-amber-500/60"
           />
         </div>
@@ -408,10 +412,11 @@ function PayrollRow({ row, onChange, onDelete, projected, hasSpouse }) {
           <span
             title={projected.periodsElapsedOverridden
               ? 'You set this count.'
+              : projected.periodsExact ? 'Counted from the pay date and how often you are paid.'
               : `Estimated from the paystub date. For a biweekly schedule this can be off by one — it depends which day the first check of the year landed. Correct it below if it is wrong.`}>
             {projected.periodsElapsed} of {projected.periodsPerYear} paychecks done,
             <span className="text-slate-200"> {projected.periodsRemaining} left</span>
-            {!projected.periodsElapsedOverridden && <span className="text-amber-400/80"> (estimated)</span>}
+            {!projected.periodsElapsedOverridden && !projected.periodsExact && <span className="text-amber-400/80"> (estimated)</span>}
           </span>
           <span>Projected gross <span className="text-slate-200">{formatCurrency(projected.projected.grossPay)}</span></span>
           <span title="W-2 Box 1 — reduced by traditional deferrals">
@@ -422,6 +427,12 @@ function PayrollRow({ row, onChange, onDelete, projected, hasSpouse }) {
             <span className="text-amber-400">capped at the §402(g) limit</span>
           )}
         </div>
+      )}
+
+      {row.carriedFrom && (
+        <p className="text-xs text-amber-300/90 mb-2">
+          Estimated from your {row.carriedFrom} pay. Your first paystub of the year replaces it.
+        </p>
       )}
 
       {open && (
@@ -443,6 +454,8 @@ function PayrollRow({ row, onChange, onDelete, projected, hasSpouse }) {
               hint="Cafeteria-plan HSA reduces BOTH Box 1 and Box 3/5 — unlike a 401(k) deferral." />
             <MoneyField label="YTD health premiums" value={row.ytd.section125Health} onChange={(v) => setYtd('section125Health', v)}
               hint="§125 pre-tax premiums. Reduce both wage bases." />
+            <MoneyField label="YTD pension contribution" value={row.ytd.otherPreTax} onChange={(v) => setYtd('otherPreTax', v)}
+              hint="A required contribution to an employer pension, such as a teachers' retirement system. Lowers income tax, not Social Security or Medicare tax, and does not use up your 401(k) limit." />
           </div>
           <p className="text-[11px] text-slate-500 mb-2">
             The rest of the year. Leave blank to carry on exactly as you are — the tool continues your
@@ -461,6 +474,13 @@ function PayrollRow({ row, onChange, onDelete, projected, hasSpouse }) {
               placeholder={projected ? String(projected.periodsPerYear) : ''}
               onChange={(v) => setRem('payPeriodsPerYear', v)}
               hint="26 for biweekly in most years — but 26 x 14 days is only 364, so roughly every eleventh year pays 27. Weekly likewise pays 53 some years." />
+            <label className="flex items-end gap-2 pb-1.5 text-xs text-slate-300 cursor-pointer">
+              <input type="checkbox" className="w-4 h-4 accent-amber-500"
+                checked={!!projected && projected.periodsRemaining === 0}
+                onChange={(e) => setRem('payPeriodsRemaining', e.target.checked ? 0
+                  : projected && projected.periodsPerYear > projected.periodsElapsed ? undefined : 1)} />
+              That was the last paycheck of the year
+            </label>
             <MoneyField label="Gross per paycheck" value={row.remainder.perPeriodGross} onChange={(v) => setRem('perPeriodGross', v)}
               hint="Defaults to YTD gross divided by the paycheck count." />
             <MoneyField label="Bonus still to come" value={row.remainder.knownBonus} onChange={(v) => setRem('knownBonus', v)} />
@@ -730,10 +750,176 @@ function TaxBreakpointsTable({ projections, personalInfo, fixedAge = null, forPr
 }
 
 
-function CurrentYearTab({ detailLevel, sectionVisibility, setSectionVisibility, currentYearData, setCurrentYearData, personalInfo, projections, setPersonalInfo }) {
+// ── PAYSTUB UPLOAD ───────────────────────────────────────────────────────────
+// The PDF is read in this browser by the copy of pdf.js in vendor/, fetched only
+// when a stub is opened. The file is never uploaded, and it is not kept: only
+// the figures the reader accepts below are saved, with the rest of the plan.
+const readPaystubPdf = async (file) => {
+  const at = (f) => new URL(`vendor/${f}`, document.baseURI).href;
+  const pdfjs = await import(at('pdf.min.mjs'));
+  pdfjs.GlobalWorkerOptions.workerSrc = at('pdf.worker.min.mjs');
+  const task = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false });
+  try {
+    const doc = await task.promise, pages = [];
+    for (let n = 1; n <= Math.min(doc.numPages, 10); n++) {
+      const page = await doc.getPage(n);
+      const top = page.view[3];
+      const { items } = await page.getTextContent();
+      pages.push(items.filter(i => i.str).map(i => ({ str: i.str, x: i.transform[4], y: top - i.transform[5], w: i.width })));
+    }
+    return pages;
+  } finally { task.destroy(); }
+};
+
+const PAYSTUB_FIELDS = [
+  ['grossPay', 'Gross pay'], ['fedWithheld', 'Federal tax withheld'], ['stateWithheld', 'State tax withheld'],
+  ['medicareWithheld', 'Medicare withheld'], ['preTax401kTraditional', '401(k) traditional'], ['roth401k', '401(k) Roth'],
+  ['employerMatch', 'Employer match'], ['hsa', 'HSA (payroll)'], ['section125Health', 'Health premiums (pre-tax)'],
+  ['otherPreTax', 'Pension contribution (pre-tax)'],
+];
+
+function PaystubReview({ stub, setStub, payroll, taxYear, hasSpouse, age, onUse, onCancel }) {
+  const same = (a, b) => (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase();
+  const [target, setTarget] = React.useState(() => {
+    const hit = payroll.find(r => stub.employer && same(r.employerLabel, stub.employer))
+      || payroll.find(r => !r.employerLabel)
+      || (payroll.length === 1 && !stub.employer ? payroll[0] : null);
+    return hit ? String(hit.id) : 'new';
+  });
+  const [owner, setOwner] = React.useState(hasSpouse && payroll.some(r => (r.owner || 'me') === 'me') ? 'spouse' : 'me');
+  const [last, setLast] = React.useState(false);
+  const base = payroll.find(r => String(r.id) === target);
+  const stubYear = stub.payDate ? Number(stub.payDate.slice(0, 4)) : null;
+  const wrongYear = stubYear && stubYear !== taxYear;
+  const row = React.useMemo(() => {
+    const next = withPaystub(base || newPayrollRow(owner), stub);
+    return last ? { ...next, remainder: { ...next.remainder, payPeriodsRemaining: 0 } } : next;
+  }, [base, owner, stub, last]);
+  const p = projectPayrollYearEnd(row, { taxYear, age: age(row.owner) });
+  const check = paystubMedicareCheck(stub.ytd);
+  const older = base && base.asOfIsPayDate && base.asOfDate > (stub.payDate || '');
+  const inputCls = 'w-full bg-slate-900/70 border border-slate-600/50 rounded px-2 py-1.5 text-sm text-slate-100';
+
+  return (
+    <div className="border border-amber-500/40 bg-amber-500/5 rounded-lg p-4 mb-3" aria-label="Check your paystub">
+      <h5 className="text-sm font-semibold text-slate-100">Check these against your paystub</h5>
+      <p className="text-xs text-slate-400 mt-1 mb-3">
+        Year-to-date figures. Correct anything that was read wrongly. Nothing changes until you use them.
+      </p>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+        <div>
+          <label className="block text-[11px] text-slate-400 mb-1">Pay date</label>
+          <input type="date" aria-label="Pay date" value={stub.payDate || ''} className={inputCls}
+            onChange={(e) => setStub({ ...stub, payDate: e.target.value })} />
+        </div>
+        <div>
+          <label className="block text-[11px] text-slate-400 mb-1">Paid</label>
+          <GridSelect value={stub.payFrequency || 'biweekly'} className={inputCls}
+            onChange={(e) => setStub({ ...stub, payFrequency: e.target.value })}
+            options={[{ value: 'weekly', label: 'Weekly' }, { value: 'biweekly', label: 'Every 2 weeks' },
+              { value: 'semimonthly', label: 'Twice a month' }, { value: 'monthly', label: 'Monthly' }]} />
+        </div>
+        <div>
+          <label className="block text-[11px] text-slate-400 mb-1">Put them in</label>
+          <GridSelect value={target} className={inputCls} onChange={(e) => setTarget(e.target.value)}
+            options={[...payroll.map((r, i) => ({ value: String(r.id), label: r.employerLabel || `Employer ${i + 1}` })),
+              { value: 'new', label: `New: ${stub.employer || 'employer'}` }]} />
+        </div>
+        {hasSpouse && target === 'new' && (
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">Whose</label>
+            <GridSelect value={owner} className={inputCls} onChange={(e) => setOwner(e.target.value)}
+              options={[{ value: 'me', label: 'Me' }, { value: 'spouse', label: 'Spouse' }]} />
+          </div>
+        )}
+      </div>
+      <div className="grid grid-cols-2 md:grid-cols-3 gap-2 mb-3">
+        {PAYSTUB_FIELDS.map(([k, label]) => (
+          <div key={k}>
+            <MoneyField label={label} value={stub.ytd[k]} onChange={(v) => setStub({ ...stub, ytd: { ...stub.ytd, [k]: v } })} />
+            <div className="text-[11px] text-slate-500 mt-0.5 leading-tight">
+              {stub.sources[k] ? `from ${stub.sources[k].map(t => `“${t}”`).join(' + ')}` : 'not found on the stub'}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="space-y-1.5 text-xs mb-3">
+        {check && (check.agrees
+          ? <p className="text-emerald-300">These figures match the Medicare tax on the stub, so your taxable pay was read correctly.</p>
+          : <p className="text-amber-300">
+              These figures would mean {formatCurrency(check.expected)} of Medicare tax, but the stub withheld {formatCurrency(check.withheld)}.
+              Check gross pay, health premiums and HSA.
+            </p>)}
+        {stub.notes.filter(n => n.kind === 'optOut').map(n => (
+          <p key={n.label} className="text-slate-300">
+            Gross pay includes {formatCurrency(n.amount)} from “{n.label}”. The stub lists it as a negative deduction, but it is taxable pay.
+          </p>
+        ))}
+        {stub.notes.filter(n => n.kind === 'fringe').map(n => (
+          <p key={n.label} className="text-slate-300">
+            Gross pay includes {formatCurrency(n.amount)} from “{n.label}”, which is taxed but listed outside gross pay on the stub.
+          </p>
+        ))}
+        {stub.frequencyInferred && (
+          <p className="text-slate-300">The stub does not say how often you are paid. This was worked out from the size of this check, so make sure “Paid” is right.</p>
+        )}
+        {stub.unused.length > 0 && (
+          <p className="text-slate-400">
+            Not counted as pre-tax: {stub.unused.map(u => `${u.label} ${formatCurrency(u.value)}`).join(', ')}.
+          </p>
+        )}
+        {older && <p className="text-amber-300">This stub is older than the one already entered ({base.asOfDate}).</p>}
+        {wrongYear
+          ? <p className="text-red-300">This stub is from {stubYear}, and this page is showing {taxYear}. Switch to {stubYear} at the top of the page first.</p>
+          : stub.payDate && (
+            <p className="text-slate-300">
+              {p.periodsElapsed} of {p.periodsPerYear} paychecks done.{' '}
+              {p.periodsRemaining > 0
+                ? <>Average {formatCurrency(p.perPeriodGross)} each, so {p.periodsRemaining} more bring the year to <strong>{formatCurrency(p.projected.grossPay)}</strong>.</>
+                : <>Nothing more is added: the year ends at <strong>{formatCurrency(p.projected.grossPay)}</strong>.</>}
+            </p>
+          )}
+        {!stub.payDate && <p className="text-amber-300">The pay date was not found. Enter it above.</p>}
+        {(p.periodsRemaining > 0 || last) && (
+          <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+            <input type="checkbox" className="w-4 h-4 accent-amber-500" checked={last} onChange={(e) => setLast(e.target.checked)} />
+            This is my last paycheck of the year
+          </label>
+        )}
+      </div>
+      <div className="flex gap-2">
+        <button disabled={!stub.payDate || wrongYear || !(stub.ytd.grossPay > 0)} onClick={() => onUse(row, base)}
+          className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs rounded">Use these figures</button>
+        <button onClick={onCancel} className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs rounded">Cancel</button>
+      </div>
+    </div>
+  );
+}
+
+function CurrentYearTab({ snapshotNow, detailLevel, sectionVisibility, setSectionVisibility, currentYearData, setCurrentYearData, personalInfo, projections, setPersonalInfo }) {
   const [openInfoCard, setOpenInfoCard] = React.useState(null);
   const [showPrior, setShowPrior] = React.useState(false);
   const [rateOverride, setRateOverride] = React.useState(null);
+  const [stub, setStub] = React.useState(null);
+  const [stubStatus, setStubStatus] = React.useState('');
+  const openStub = async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    setStub(null); setStubStatus('Reading your paystub…');
+    try {
+      const pages = await readPaystubPdf(file);
+      const read = parsePaystub(pages);
+      if (!pages.some(q => q.length)) setStubStatus('That PDF is a picture with no text in it, so it cannot be read. Download the original from your payroll site, or add the employer and type the figures in.');
+      else if (!read.ok) setStubStatus('No year-to-date gross pay was found in that file. Add the employer and type the figures in instead.');
+      else { setStub(read); setStubStatus(''); }
+    } catch (err) {
+      setStubStatus(err && err.name === 'PasswordException'
+        ? 'That PDF has a password. Save a copy without one and try again.'
+        : 'That file could not be read. It needs to be the PDF from your payroll site.');
+    }
+  };
 
   const cy = currentYearData || DEFAULT_CURRENT_YEAR;
   const hasSpouse = personalInfo.filingStatus === 'married_joint';
@@ -768,6 +954,18 @@ function CurrentYearTab({ detailLevel, sectionVisibility, setSectionVisibility, 
       </div>
     );
   }
+
+  const calendarYear = new Date().getFullYear();
+  const years = [cy.taxYear, ...Object.keys(cy.otherYears || {}).map(Number)].sort();
+  const nextYear = cy.taxYear + 1;
+  // From December, so next year's estimate can start while this one is closing.
+  const canStartNext = cy.taxYear === years[years.length - 1]
+    && (calendarYear > cy.taxYear || (calendarYear === cy.taxYear && new Date().getMonth() === 11));
+  const startNext = () => {
+    snapshotNow && snapshotNow(`before starting ${nextYear}`);
+    setStub(null);
+    setCurrentYearData(startNextTaxYear(cy, personalInfo));
+  };
 
   const r = result.ret;
   const L = (k) => (r.lines[k] ? r.lines[k].amount : 0);
@@ -823,6 +1021,39 @@ function CurrentYearTab({ detailLevel, sectionVisibility, setSectionVisibility, 
         </div>
       </div>
 
+      {(years.length > 1 || canStartNext) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-lg bg-slate-800/60 border border-slate-700">
+          {years.length > 1 && (
+            <div className="flex items-center gap-1" role="group" aria-label="Tax year">
+              {years.map(y => (
+                <button key={y} aria-pressed={y === cy.taxYear}
+                  onClick={() => { setStub(null); setCurrentYearData(switchTaxYear(cy, y, personalInfo)); }}
+                  className={`px-3 py-1.5 rounded text-sm ${y === cy.taxYear ? 'bg-amber-500/20 text-amber-200 border border-amber-500/50' : 'bg-slate-700 text-slate-300 hover:bg-slate-600'}`}>
+                  {y}</button>
+              ))}
+            </div>
+          )}
+          {canStartNext ? (
+            <>
+              <p className="flex-1 min-w-[240px] text-sm text-slate-300">
+                {calendarYear > cy.taxYear ? `It is ${calendarYear}, and these are your ${cy.taxYear} figures.` : `Ready to look ahead to ${nextYear}?`}
+                <span className="block text-xs text-slate-500 mt-0.5">
+                  Starting {nextYear} keeps {cy.taxYear} here to finish. It begins with an estimate from this year&rsquo;s pay, dividends,
+                  K-1s and deductions, and uses this year&rsquo;s tax for the {nextYear} safe harbor.
+                </span>
+              </p>
+              <button onClick={startNext}
+                className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-sm rounded shrink-0">Start {nextYear}</button>
+            </>
+          ) : (
+            <p className="flex-1 min-w-[240px] text-xs text-slate-500">
+              {years.includes(calendarYear) && calendarYear !== cy.taxYear
+                ? `Your long-range plan uses ${calendarYear}, not the year shown here.` : 'Each year keeps its own figures.'}
+            </p>
+          )}
+        </div>
+      )}
+
       {/* The switch at the BOTTOM of this tab decides whether any of this work
           reaches the 40-year plan, and it is off by default. Someone who has
           entered a paystub, a K-1 and a deduction has already done the hard
@@ -860,14 +1091,30 @@ function CurrentYearTab({ detailLevel, sectionVisibility, setSectionVisibility, 
         <div className={cardStyle}>
           <div className="flex items-center justify-between mb-3">
             <h4 className="text-lg font-semibold text-slate-100">Paychecks</h4>
+            <div className="flex gap-2">
+            <label className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs rounded cursor-pointer focus-within:ring-2 focus-within:ring-amber-500/60">
+              Upload paystub (PDF)
+              <input type="file" accept="application/pdf,.pdf" onChange={openStub} className="sr-only" aria-label="Upload paystub" />
+            </label>
             <button
               onClick={() => set({ payroll: [...(cy.payroll || []), newPayrollRow(hasSpouse && (cy.payroll || []).length ? 'spouse' : 'me')] })}
               className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs rounded">+ Add employer</button>
+            </div>
           </div>
+          {stubStatus && <p role="status" className="text-sm text-amber-300 mb-3">{stubStatus}</p>}
+          {stub && (
+            <PaystubReview stub={stub} setStub={setStub} payroll={cy.payroll || []} taxYear={cy.taxYear} hasSpouse={hasSpouse}
+              age={(owner) => ageInTaxYear(personalInfo, owner, cy.taxYear)}
+              onCancel={() => setStub(null)}
+              onUse={(row, base) => {
+                set({ payroll: base ? cy.payroll.map(x => (x.id === base.id ? row : x)) : [...(cy.payroll || []), row] });
+                setStub(null);
+              }} />
+          )}
           {(cy.payroll || []).length === 0 && (
             <p className="text-sm text-slate-500">
-              Add an employer and copy in the year-to-date column of a recent paystub. That single column is
-              enough to project the whole year.
+              Upload your most recent paystub, or add an employer and copy in its year-to-date column. That is
+              enough to project the whole year. The PDF is read here in your browser and is not sent anywhere or kept.
             </p>
           )}
           {(cy.payroll || []).map((row, i) => (
@@ -924,7 +1171,7 @@ function CurrentYearTab({ detailLevel, sectionVisibility, setSectionVisibility, 
           </div>
 
           <p className="text-[11px] text-slate-500 mb-2">
-            Deductions. The tool takes whichever is larger and tells you which — with the 2026 SALT cap at
+            Deductions. The tool takes whichever is larger and tells you which — with the {cy.taxYear} SALT cap at
             {' '}{formatCurrency(saltCapFor(cy.taxYear, personalInfo.filingStatus, L('11')))} rather than $10,000,
             that answer may not be the one you are used to.
           </p>
@@ -962,10 +1209,12 @@ function CurrentYearTab({ detailLevel, sectionVisibility, setSectionVisibility, 
                 Two lines off last year&rsquo;s Form 1040. They set the §6654 safe harbor, which is usually the
                 cheaper of the two ways to avoid an underpayment penalty — and the only one you can compute
                 before the year is over.
+                {cy.priorYearReturn.fromTab && <span className="text-amber-300/90"> Filled from your {cy.taxYear - 1} figures here.
+                  Replace them with the filed return when you have it.</span>}
               </p>
               <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-                <MoneyField label="Line 11 — AGI" value={cy.priorYearReturn.agi} onChange={(v) => setIn('priorYearReturn', { agi: v })} />
-                <MoneyField label="Line 24 — total tax" value={cy.priorYearReturn.totalTax} onChange={(v) => setIn('priorYearReturn', { totalTax: v })} />
+                <MoneyField label="Line 11 — AGI" value={cy.priorYearReturn.agi} onChange={(v) => setIn('priorYearReturn', { agi: v, fromTab: false })} />
+                <MoneyField label="Line 24 — total tax" value={cy.priorYearReturn.totalTax} onChange={(v) => setIn('priorYearReturn', { totalTax: v, fromTab: false })} />
               </div>
             </div>
           )}

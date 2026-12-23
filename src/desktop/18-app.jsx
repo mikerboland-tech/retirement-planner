@@ -199,10 +199,7 @@ function RetirementPlanner() {
   // Default-merged like personalInfo (not `|| DEFAULT`, which the list slices
   // use) because this is a settings-shaped object: a plan saved before a field
   // existed must gain it, not lose the rest of the object.
-  const [currentYearData, setCurrentYearData] = useState(() => ({
-    ...DEFAULT_CURRENT_YEAR,
-    ...(savedData?.currentYear || {}),
-  }));
+  const [currentYearData, setCurrentYearData] = useState(() => loadedCurrentYear(savedData?.currentYear));
 
   const [showAccountModal, setShowAccountModal] = useState(false);
   const [showIncomeModal, setShowIncomeModal] = useState(false);
@@ -259,7 +256,7 @@ function RetirementPlanner() {
     if (plan.assets) setAssets(plan.assets.map(a => ({ ...a })));
     if (plan.oneTimeEvents) setOneTimeEvents(plan.oneTimeEvents.map(e => ({ ...e })));
     if (plan.recurringExpenses) setRecurringExpenses(plan.recurringExpenses.map(e => ({ ...e })));
-    if (plan.currentYear) setCurrentYearData({ ...DEFAULT_CURRENT_YEAR, ...plan.currentYear });
+    if (plan.currentYear) setCurrentYearData(loadedCurrentYear(plan.currentYear));
     setSaveStatus('This is your plan now');
     setTimeout(() => setSaveStatus(''), 4000);
   };
@@ -289,7 +286,7 @@ function RetirementPlanner() {
       // Default-merged rather than `|| DEFAULT`: unlike the list fields above,
       // dropping a key here would lose unrelated current-year data rather than
       // clear a stale list.
-      setCurrentYearData({ ...DEFAULT_CURRENT_YEAR, ...(scenario.currentYear || {}) });
+      setCurrentYearData(loadedCurrentYear(scenario.currentYear));
       setActiveScenarioId(id);
     }
   };
@@ -536,7 +533,7 @@ function RetirementPlanner() {
         if (data.scenarios) setScenarios(data.scenarios);
         // Default-merged, not assigned: an export written before a currentYear
         // field existed must gain it rather than arrive missing it.
-        setCurrentYearData({ ...DEFAULT_CURRENT_YEAR, ...(data.currentYear || {}) });
+        setCurrentYearData(loadedCurrentYear(data.currentYear));
         setSaveStatus('Imported!');
         setTimeout(() => setSaveStatus(''), 2000);
       } catch (err) {
@@ -570,7 +567,7 @@ function RetirementPlanner() {
     setDashboardVisibility(DEFAULT_DASHBOARD_VISIBILITY);
     setSandboxConfig(freshDashboardConfig());
     setScenarios([]);
-    setCurrentYearData(DEFAULT_CURRENT_YEAR);
+    setCurrentYearData(loadedCurrentYear());
     setActiveScenarioId(null); // scenarios are gone; don't keep pointing at one
     // uiMode is deliberately NOT reset, and neither are the detail level, the
     // section choices or the theme: Reset clears the plan, not how the reader
@@ -593,9 +590,9 @@ function RetirementPlanner() {
   // projection below is a straight line and not a cycle. Guarded because a
   // half-filled slice is the normal state while the year is in progress.
   const currentYearReturn = useMemo(() => {
-    try { return computeTaxReturn(buildTaxSituation(currentYearData, personalInfo)); }
+    try { return computeTaxReturn(buildTaxSituation(currentYearSliceFor(currentYearData, currentYear), personalInfo)); }
     catch (e) { return null; }
-  }, [currentYearData, personalInfo]);
+  }, [currentYearData, personalInfo, currentYear]);
 
   const projections = useMemo(() => {
     // Year 0 uses the detailed return when the user has opted in and it applies.
@@ -1136,7 +1133,7 @@ function RetirementPlanner() {
             {activeTab === 'socialsecurity' && <SocialSecurityTab currentYearReturn={currentYearReturn} detailLevel={effectiveDetailLevel} sectionVisibility={effectiveSectionVisibility} setSectionVisibility={effectiveSetSectionVisibility} accounts={accounts} assets={assets} computeProjections={displayComputeProjections} incomeStreams={incomeStreams} oneTimeEvents={oneTimeEvents} personalInfo={personalInfo} recurringExpenses={recurringExpenses} setIncomeStreams={setIncomeStreams} />}
             {activeTab === 'dashboard' && <DashboardTab currentYearReturn={currentYearReturn} onShowEverything={showEverything} onDismissTour={declineTourOffer} onTakeTour={acceptTourOffer} setActiveTab={setActiveTab} setPersonalInfo={setPersonalInfo} showTourOffer={tourPromptOpen && !showSetupWizard && !showTour} accounts={accounts} activeScenarioId={activeScenarioId} applyPlanAsBaseline={applyPlanAsBaseline} createScenarioFrom={createScenarioFrom} deleteScenario={deleteScenario} loadScenario={loadScenario} scenarios={scenarios} assets={assets} computeProjections={displayComputeProjections} incomeStreams={incomeStreams} oneTimeEvents={oneTimeEvents} personalInfo={personalInfo} projections={displayProjections} recurringExpenses={recurringExpenses} sandboxConfig={sandboxConfig} setSandboxConfig={setSandboxConfig} />}
             {activeTab === 'taxplanning' && <TaxPlanningTab detailLevel={effectiveDetailLevel} sectionVisibility={effectiveSectionVisibility} setSectionVisibility={effectiveSetSectionVisibility} accounts={accounts} assets={assets} computeProjections={computeProjections} incomeStreams={incomeStreams} oneTimeEvents={oneTimeEvents} personalInfo={personalInfo} projections={projections} recurringExpenses={recurringExpenses} setPersonalInfo={setPersonalInfo} />}
-            {activeTab === 'currentyear' && <CurrentYearTab detailLevel={effectiveDetailLevel} sectionVisibility={effectiveSectionVisibility} setSectionVisibility={effectiveSetSectionVisibility} currentYearData={currentYearData} personalInfo={personalInfo} projections={projections} setCurrentYearData={setCurrentYearData} setPersonalInfo={setPersonalInfo} />}
+            {activeTab === 'currentyear' && <CurrentYearTab snapshotNow={snapshotNow} detailLevel={effectiveDetailLevel} sectionVisibility={effectiveSectionVisibility} setSectionVisibility={effectiveSetSectionVisibility} currentYearData={currentYearData} personalInfo={personalInfo} projections={projections} setCurrentYearData={setCurrentYearData} setPersonalInfo={setPersonalInfo} />}
             {activeTab === 'montecarlo' && (
               <WillItLastTab view={lastingView} setView={setLastingView}>
                 {lastingView === 'montecarlo' && <MonteCarloTab currentYearReturn={currentYearReturn} detailLevel={effectiveDetailLevel} sectionVisibility={effectiveSectionVisibility} setSectionVisibility={effectiveSetSectionVisibility} accounts={accounts} assets={assets} incomeStreams={incomeStreams} oneTimeEvents={oneTimeEvents} personalInfo={personalInfo} projections={projections} recurringExpenses={recurringExpenses} />}
@@ -1252,7 +1249,7 @@ function RetirementPlanner() {
           setAssets(d.assets || []);
           setOneTimeEvents(d.oneTimeEvents || []);
           setRecurringExpenses(d.recurringExpenses || []);
-          setCurrentYearData({ ...DEFAULT_CURRENT_YEAR, ...(d.currentYear || {}) });
+          setCurrentYearData(loadedCurrentYear(d.currentYear));
           if (d.scenarios) setScenarios(d.scenarios);
           setShowSnapshots(false);
           setSaveStatus('Restored an earlier copy');

@@ -33,7 +33,7 @@ try {
 
 // ── A static server for the repo, on a free port, local only ────────────────
 const TYPES = {
-  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
   '.json': 'application/json', '.woff2': 'font/woff2', '.svg': 'image/svg+xml',
   '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json',
 };
@@ -463,6 +463,52 @@ const check = async (browser, base, name, opts, fn) => {
       await v.page.reload();
       await v.page.waitForTimeout(1200);
       ok(await v.page.$eval('select[aria-label="Withdrawal strategy"]', (el) => el.value) === 'vpw', 'phone: the strategy is remembered');
+    });
+
+    section('Current Year: a paystub from a PDF, and the next year');
+    await check(browser, base, 'Paystub upload', {}, async (v) => {
+      const { STUB, pdf } = require('./paystub-fixture.cjs');
+      await v.page.clock.setFixedTime(new Date('2026-12-23T12:00:00'));
+      await v.page.reload(); await v.page.waitForSelector('main');
+      await tab(v.page, 'currentyear');
+      ok(!v.requests.some((u) => /pdf/.test(u)), 'the PDF reader is not fetched until it is needed');
+      const upload = (buffer, name = 'stub.pdf') =>
+        v.page.setInputFiles('input[aria-label="Upload paystub"]', { name, mimeType: 'application/pdf', buffer });
+      await upload(Buffer.from('not a pdf'));
+      await v.page.waitForSelector('text=That file could not be read');
+      ok(true, 'a file that is not a PDF is refused in words');
+      await upload(pdf(STUB));
+      const card = v.page.locator('[aria-label="Check your paystub"]');
+      await card.waitFor();
+      const seen = await card.innerText();
+      ok(/match the Medicare tax/.test(seen), 'the figures are read and checked', seen.slice(0, 200));
+      ok(/17 of 26 paychecks done/.test(seen), 'and the checks counted from the pay date', seen);
+      ok(await card.locator('input[aria-label="Pay date"]').inputValue() === '2026-08-14', 'the pay date is filled in');
+      await card.locator('text=This is my last paycheck of the year').click();
+      ok(/the year ends at \$68,680/.test(await card.innerText()), 'the last paycheck adds nothing more');
+      await card.locator('text=This is my last paycheck of the year').click();
+      await v.page.click('button:text-is("Use these figures")');
+      await v.page.waitForTimeout(400);
+      ok(/9 left/.test(await mainText(v.page)), 'the figures become the employer’s row');
+      ok(!v.requests.some((u) => !u.startsWith(base) && !/^(blob|data):/.test(u)), 'nothing left the site',
+        v.requests.filter((u) => !u.startsWith(base)).join(' '));
+
+      await v.page.click('button:text-is("Start 2027")');
+      await v.page.waitForTimeout(400);
+      let text = await mainText(v.page);
+      ok(/Current Year \(2027\)/.test(text) && /Estimated from your 2026 pay/.test(text), '2027 starts from 2026’s pay');
+      await upload(pdf(STUB));
+      await card.waitFor();
+      ok(/This stub is from 2026/.test(await card.innerText())
+        && await v.page.isDisabled('button:text-is("Use these figures")'), 'a 2026 stub is not taken for 2027');
+      await v.page.click('[aria-label="Tax year"] >> button:text-is("2026")');
+      await v.page.waitForTimeout(300);
+      text = await mainText(v.page);
+      ok(/Current Year \(2026\)/.test(text) && /9 left/.test(text), 'and 2026 is still there to finish');
+      await v.page.waitForTimeout(1200);
+      await v.page.reload(); await v.page.waitForSelector('main');
+      const saved = await v.page.evaluate(() => Object.values(localStorage).find((x) => x.includes('"currentYear"')));
+      ok(/"otherYears":\{"2027"/.test(saved) && !/%PDF/.test(saved), 'both years are saved, and the file is not');
     });
   } finally {
     await browser.close();

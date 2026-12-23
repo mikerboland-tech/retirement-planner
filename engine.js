@@ -5710,6 +5710,395 @@ const payPeriodsElapsed = (asOfDate, payFrequency = 'biweekly', taxYear = BASE_T
   return Math.min(per, Math.round(per * frac));
 };
 
+// The exact count, once the date is known to be a PAYDAY rather than any day.
+// Weekly and biweekly paydays repeat every 7 or 14 days, so stepping back to
+// January and on to December counts the checks on both sides, 27-check years
+// included. Null when the date is not in this tax year.
+const payScheduleFrom = (payDate, payFrequency = 'biweekly', taxYear = BASE_TAX_YEAR) => {
+  const d = new Date(payDate || NaN);
+  if (isNaN(d.getTime()) || d.getUTCFullYear() !== taxYear) return null;
+  const month = d.getUTCMonth(), day = d.getUTCDate();
+  if (payFrequency === 'monthly') return { elapsed: month + 1, remaining: 11 - month };
+  if (payFrequency === 'semimonthly') {
+    const elapsed = month * 2 + (day > 15 ? 2 : 1);
+    return { elapsed, remaining: 24 - elapsed };
+  }
+  const step = (payFrequency === 'weekly' ? 7 : 14) * 86400000;
+  return {
+    elapsed: Math.floor((d.getTime() - Date.UTC(taxYear, 0, 1)) / step) + 1,
+    remaining: Math.floor((Date.UTC(taxYear, 11, 31) - d.getTime()) / step),
+  };
+};
+
+// ── READING A PAYSTUB ────────────────────────────────────────────────────────
+// Turns the text of a pay statement into the year-to-date figures the Current
+// Year tab asks for. Input is positioned text — [{ str, x, y, w }] per page, y
+// growing downwards — so it does not care which PDF reader supplied it.
+//
+// Pay statements come in two shapes and most mix them: tables with a
+// year-to-date COLUMN (a row per earning or deduction), and a summary whose
+// year-to-date is a ROW under headings like Gross and Fed Tax. Both are read.
+// Nothing here is trusted silently: the result says which lines each figure
+// came from, and compares the wages with the Medicare tax actually withheld.
+const PAYSTUB_YTD = /\b(y\.?-?t\.?-?d|year[- ]?to[- ]?date)\b/i;
+const paystubText = (t) => String(t || '')
+  .replace(/[\u00ad\u2010-\u2015\u2212]/g, '-').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').trim();
+const paystubNumber = (t) => {
+  const c = paystubText(t).replace(/[$\s*]/g, '');
+  const m = c.match(/^(\(|-)?\$?(\d{1,3}(?:,\d{3})+|\d+)(\.\d{2})(\)|-|cr)?$/i);
+  if (!m) return null;
+  const v = parseFloat(m[2].replace(/,/g, '') + m[3]);
+  return (m[1] || m[4]) ? -v : v;
+};
+const paystubDate = (t) => {
+  const c = paystubText(t);
+  let m = c.match(/\b(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})\b/), y, mo, d;
+  if (m) { mo = +m[1]; d = +m[2]; y = +m[3]; if (y < 100) y += 2000; }
+  else if ((m = c.match(/\b(\d{4})-(\d{2})-(\d{2})\b/))) { y = +m[1]; mo = +m[2]; d = +m[3]; }
+  else if ((m = c.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? (\d{1,2}),? (\d{4})\b/i))) {
+    mo = 'janfebmaraprmayjunjulaugsepoctnovdec'.indexOf(m[1].toLowerCase()) / 3 + 1; d = +m[2]; y = +m[3];
+  } else return null;
+  if (!(mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && y > 1990 && y < 2100)) return null;
+  return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+};
+
+// Positioned text → lines of cells. Words closer than about a character apart
+// belong to one cell; a wider gap starts the next column.
+const paystubLines = (pages = []) => pages.flatMap((items, page) => {
+  // A run of text can hold a label and its amounts together. Money is always a
+  // cell of its own, placed by its share of the run's width.
+  const words = items.flatMap(i => {
+    const ch = (i.w || 0) / Math.max(1, i.str.length), parts = [];
+    const re = /[-(\u00ad\u2010-\u2015\u2212]?\$? ?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}(?:\)|-)?(?=\s|$)/g;
+    let at = 0, m;
+    const push = (from, to) => { if (to > from) parts.push({ text: paystubText(i.str.slice(from, to)), x: i.x + from * ch, x2: i.x + to * ch, y: i.y }); };
+    while ((m = re.exec(i.str))) {
+      if (m.index > 0 && !/\s/.test(i.str[m.index - 1])) continue;
+      push(at, m.index); push(m.index, m.index + m[0].length); at = m.index + m[0].length;
+    }
+    push(at, i.str.length);
+    return parts;
+  }).filter(i => i.text).sort((a, b) => a.y - b.y || a.x - b.x);
+  const lines = [];
+  words.forEach(w => {
+    const line = lines[lines.length - 1];
+    if (line && Math.abs(line.y - w.y) <= 3) line.words.push(w); else lines.push({ page, y: w.y, words: [w] });
+  });
+  return lines.map(({ y, words: ws }) => {
+    const cells = [];
+    ws.sort((a, b) => a.x - b.x).forEach(w => {
+      const c = cells[cells.length - 1];
+      const ch = Math.max(2, (w.x2 - w.x) / w.text.length);
+      const isNumber = (t) => paystubNumber(t) !== null;
+      if (c && w.x - c.x2 < ch * 1.3 && !isNumber(c.text) && (!isNumber(w.text) || /^[-($]+$/.test(c.text))) {
+        c.text += (w.x - c.x2 > ch * 0.2 ? ' ' : '') + w.text; c.x2 = Math.max(c.x2, w.x2);
+      } else cells.push({ text: w.text, x: w.x, x2: w.x2 });
+    });
+    return { page, y, cells };
+  });
+});
+
+// What one labelled line of a stub is. Order matters: a Roth 401(k) is also a
+// 401(k), and an employer's HSA money is not the employee's deduction.
+const classifyPaystubLine = (label, section) => {
+  const t = label.toLowerCase().trim();
+  if (/loan|garnish/.test(t)) return null;
+  if (section === 'employer' || /\bmatch|employer|\ber\b|company (paid|contrib)/.test(t)) {
+    return /match|401|403|457|retire|pension|esop|profit/.test(t) ? 'employerMatch' : null;
+  }
+  if (/taxable (wages|gross|earn|income)|\bwages$/.test(t)) return null;
+  if (/^(total )?gross\b|^total (earnings|pay)$/.test(t)) return 'grossPay';
+  // Taxed but not paid in cash. Some stubs print it outside gross pay.
+  if (/fringe|imputed|taxable benefit/.test(t)) return 'fringe';
+  if (section === 'earnings') return null;
+  if (/after.?tax|post.?tax/.test(t) && !/roth/.test(t)) return null;
+  if (/roth/.test(t)) return 'roth401k';
+  if (/\b(401|403|457)\b ?\(?[abk]?\)?|401k|403b|457b|\btsp\b|\brsa-?1\b|deferred comp/.test(t)) return 'preTax401kTraditional';
+  if (/\bhsa\b|health sav/.test(t)) return 'hsa';
+  if (/medicare|\bmed(i)?( tax| ee|\/ee)|fica.?m/.test(t)) return 'medicareWithheld';
+  if (/soc(ial)?\.? ?sec|^social$|oasdi|\bfica\b/.test(t)) return 'ssWithheld';
+  if (/^(fed|federal|us)\b.*(ta?x?\b|with|w\/?h|income)|^fed(eral)?$|^fit\b|\bfitw?\b/.test(t)) return 'fedWithheld';
+  if (/unemploy|\bsui\b|\bsdi\b|disab|family leave|local|city|county/.test(t)) return null;
+  if (/\bstate\b.*(tax|with|w\/?h|income)|^sit\b|^[a-z]{2} (state|income|with|tax|w\/?h)/.test(t)) return 'stateWithheld';
+  // A required pension contribution: out of income-tax wages, still in Medicare's.
+  if (/\bretire(ment)?\b|pension|\b(trs|ers|pers|strs|tcrs)\b/.test(t)) return 'otherPreTax';
+  if (/medical|peehip|dental|vision|health|\bfsa\b|flex.?spend|dependent care|section 125|cafeteria/.test(t)) return 'section125Health';
+  return null;
+};
+
+const parsePaystub = (pages) => {
+  const lines = paystubLines(pages);
+  const isNum = (c) => paystubNumber(c.text) !== null;
+  const mid = (c) => (c.x + c.x2) / 2;
+  const sectionOf = (t) => /^(employer|company)|^contributions?\b|employer paid/i.test(t) ? 'employer'
+    : /^(earnings|hours and earnings|pay type|gross pay detail)/i.test(t) ? 'earnings'
+    : /tax/i.test(t) ? 'taxes'
+    : /deduction|benefit/i.test(t) ? 'deductions' : null;
+
+  const rows = [], summary = {};
+  let table = null;     // the year-to-date columns now in force
+  let lastRow = null;
+  let headings = null;  // the last line of plain headings, for the summary shape
+  lines.forEach(line => {
+    const words = line.cells.filter(c => !isNum(c)), nums = line.cells.filter(isNum);
+    const ytdCells = words.filter(c => PAYSTUB_YTD.test(c.text));
+
+    // Shape two: "Year-to-Date   214,000.00   33,000.00 …" under headings.
+    if (nums.length >= 2 && words.length >= 1 && PAYSTUB_YTD.test(words[0].text) && headings) {
+      nums.forEach(n => {
+        const h = headings.reduce((b, c) => (!b || Math.abs(mid(c) - mid(n)) < Math.abs(mid(b) - mid(n)) ? c : b), null);
+        const kind = h && classifyPaystubLine(h.text, null);
+        if (kind && summary[kind] === undefined) summary[kind] = { value: Math.abs(paystubNumber(n.text)), from: h.text };
+      });
+      lastRow = null;
+      return;
+    }
+    if (nums.length >= 2 && words.length === 1 && /^(current|this period)/i.test(words[0].text) && headings) {
+      const g = headings.find(h => classifyPaystubLine(h.text, null) === 'grossPay');
+      if (g) summary.currentGross = Math.abs(paystubNumber(nums.reduce((b, c) => (Math.abs(mid(c) - mid(g)) < Math.abs(mid(b) - mid(g)) ? c : b)).text));
+      return;
+    }
+    // A heading line: one table per year-to-date column, so earnings on the left
+    // and deductions on the right of the same line stay apart.
+    if (table) table = table.map(t => (line.cells.some(c => /balance|routing|\btaken\b/i.test(c.text) && mid(c) > t.from && mid(c) <= t.to + 20)
+      ? { ...t, closed: true } : t));   // leave balances and bank details follow
+    if (ytdCells.length && !nums.length) {
+      let from = -Infinity;
+      table = ytdCells.map(y => {
+        const own = words.filter(c => c.x2 > from && c.x <= y.x);
+        const t = { from, to: y.x2, ytd: y, section: own.map(c => sectionOf(c.text)).find(Boolean) || null };
+        from = y.x2;
+        return t;
+      });
+      headings = words; lastRow = null;
+      return;
+    }
+    if (!nums.length) {
+      // The rest of a label that wrapped onto its own line…
+      if (lastRow && words.length === 1 && lastRow.page === line.page && line.y - lastRow.y < 16
+          && Math.abs(words[0].x - lastRow.x) < 12 && !sectionOf(words[0].text)) {
+        lastRow.label += ' ' + words[0].text; lastRow.y = line.y;
+        return;
+      }
+      // …or a section title inside a table ("Taxes", "Pre-Tax Deductions").
+      if (table && words.length <= table.length) words.forEach(w => {
+        const t = table.find(q => mid(w) > q.from && mid(w) <= q.to + 20), sec = sectionOf(w.text);
+        if (t && sec) t.section = sec;
+      });
+      if (words.length >= 2) headings = words;
+      lastRow = null;
+      return;
+    }
+    if (!table) { lastRow = null; return; }
+    lastRow = null;
+    table.filter(t => !t.closed).forEach(t => {
+      const own = line.cells.filter(c => mid(c) > t.from && mid(c) <= t.to + 20);
+      const label = own.filter(c => !isNum(c)).map(c => c.text).join(' ')
+        .replace(/^\d{1,4} +(?=[a-z]{2})/i, '');   // a payroll code in front
+      const tol = Math.max(24, (t.ytd.x2 - t.ytd.x) * 0.75);
+      const value = own.filter(isNum).filter(c => Math.abs(c.x2 - t.ytd.x2) <= tol || Math.abs(mid(c) - mid(t.ytd)) <= tol)
+        .sort((a, b) => Math.abs(mid(a) - mid(t.ytd)) - Math.abs(mid(b) - mid(t.ytd)))[0];
+      if (!label || !value) return;
+      const before = own.filter(c => isNum(c) && c.x2 <= value.x).pop();
+      const row = { label, value: paystubNumber(value.text), current: before ? paystubNumber(before.text) : null, section: t.section, page: line.page, y: line.y, x: own[0].x };
+      rows.push(row);
+      if (table.length === 1) lastRow = row;
+    });
+  });
+
+  // Some stubs print every deduction as a negative. Then the sign says nothing.
+  const deductionRows = rows.filter(r => r.section !== 'earnings' && r.value !== 0);
+  const allNegative = deductionRows.length > 1 && deductionRows.filter(r => r.value < 0).length > deductionRows.length / 2;
+  const sources = {}, found = {}, notes = [], unused = [];
+  let optOut = 0, fringe = 0, currentGross = summary.currentGross || 0;
+  delete summary.currentGross;
+  let seenGross = false;
+  rows.forEach(r => {
+    const kind = classifyPaystubLine(r.label, r.section);
+    const tax = /Withheld$/.test(kind || '');
+    const v = r.section === 'earnings' ? r.value : tax ? Math.abs(r.value) : allNegative ? -r.value : r.value;
+    if (!kind) {
+      if (v && !/net pay|\bach\b|direct dep|^[A-Z]{2}$/i.test(r.label) && r.section !== 'earnings' && r.section !== 'employer' && r.section !== null) unused.push({ label: r.label, value: v });
+      return;
+    }
+    if (kind === 'fringe') { if (r.section !== 'earnings' || seenGross) { fringe += v; (sources.fringe = sources.fringe || []).push(r.label); } return; }
+    if (kind === 'grossPay') { seenGross = true; currentGross = currentGross || r.current || 0; }
+    if (summary[kind]) return;
+    // Cash for declining the employer's medical plan is printed as a negative
+    // deduction. It is pay, and it is taxed.
+    if (kind === 'section125Health' && v < 0) { optOut += -v; (sources.optOut = sources.optOut || []).push(r.label); return; }
+    if (kind === 'grossPay' && found.grossPay !== undefined) { found.grossPay = Math.max(found.grossPay, v); return; }
+    found[kind] = (found[kind] || 0) + v;
+    if (v) (sources[kind] = sources[kind] || []).push(r.label);
+  });
+  Object.keys(summary).forEach(k => { found[k] = summary[k].value; sources[k] = [summary[k].from]; });
+  if (found.grossPay === undefined) {
+    const earned = rows.filter(r => r.section === 'earnings' && !/^total/i.test(r.label));
+    if (earned.length) { currentGross = earned.reduce((t, r) => t + (r.current || 0), 0); found.grossPay = earned.reduce((t, r) => t + r.value, 0); sources.grossPay = ['the earnings lines, added up']; }
+  }
+  if (optOut > 0 && found.grossPay !== undefined) {
+    found.grossPay += optOut;
+    sources.grossPay = [...(sources.grossPay || []), sources.optOut[0]];
+    notes.push({ kind: 'optOut', amount: optOut, label: sources.optOut.join(', ') });
+  }
+
+  // Whether that benefit is already inside gross pay is not printed anywhere, but
+  // the Medicare withheld settles it.
+  if (fringe > 0 && found.grossPay !== undefined) {
+    const miss = (gross) => { const c = paystubMedicareCheck({ ...found, grossPay: gross }); return c ? Math.abs(c.expected - c.withheld) : 0; };
+    if (miss(found.grossPay + fringe) < miss(found.grossPay)) {
+      found.grossPay += fringe;
+      sources.grossPay = [...(sources.grossPay || []), sources.fringe[0]];
+      notes.push({ kind: 'fringe', amount: fringe, label: sources.fringe.join(', ') });
+    }
+  }
+
+  // Dates, frequency, employer.
+  let payDate = null;
+  const periodDates = [];
+  let frequency = null;
+  lines.forEach((line, i) => {
+    line.cells.forEach((c, j) => {
+      if (!payDate && /\b(pay|check|cheque|payment|advice|deposit)( ?day| date|date)\b/i.test(c.text) && !/period/i.test(c.text)) {
+        payDate = paystubDate(c.text) || line.cells.slice(j + 1).map(x => paystubDate(x.text)).find(Boolean) || null;
+        if (!payDate) {
+          const below = lines.slice(i + 1, i + 4).flatMap(l => (l.page === line.page ? l.cells : []))
+            .filter(x => paystubDate(x.text) && x.x < c.x2 + 20 && x.x2 > c.x - 20);
+          if (below[0]) payDate = paystubDate(below[0].text);
+        }
+      }
+      if (!frequency) {
+        if (/\bbi-? ?weekly\b/i.test(c.text)) frequency = 'biweekly';
+        else if (/\bsemi-? ?monthly\b|twice (a|per) month/i.test(c.text)) frequency = 'semimonthly';
+        else if (/^(pay frequency:? ?)?weekly$/i.test(c.text)) frequency = 'weekly';
+        else if (/^(pay frequency:? ?)?monthly$/i.test(c.text)) frequency = 'monthly';
+      }
+    });
+    if (/period/i.test(line.cells.map(c => c.text).join(' ')) && periodDates.length < 2) {
+      const near = lines.slice(i, i + 4).filter(l => l.page === line.page)
+        .flatMap(l => l.cells.flatMap(c => c.text.match(/\d{1,2}[/-]\d{1,2}[/-]\d{2,4}/g) || []).map(paystubDate).filter(Boolean));
+      const uniq = [...new Set(near)].filter(d => d !== payDate).sort();
+      if (uniq.length >= 2) periodDates.splice(0, 2, uniq[0], uniq[1]);
+    }
+  });
+  if (!frequency && periodDates.length === 2) {
+    const days = Math.round((new Date(periodDates[1]) - new Date(periodDates[0])) / 86400000) + 1;
+    frequency = days <= 8 ? 'weekly' : days === 14 ? 'biweekly' : days >= 13 && days <= 16 ? 'semimonthly' : days >= 28 && days <= 31 ? 'monthly' : null;
+  }
+  // Failing both, how many of this check fit in the year so far.
+  let frequencyInferred = false;
+  if (!frequency && payDate && currentGross > 0 && found.grossPay > 0) {
+    const best = Object.keys(PAY_PERIODS_PER_YEAR).map(f => ({ f,
+      off: Math.abs(Math.log(found.grossPay / currentGross / payScheduleFrom(payDate, f, Number(payDate.slice(0, 4))).elapsed)) }))
+      .sort((a, b) => a.off - b.off)[0];
+    if (best.off < 0.25) { frequency = best.f; frequencyInferred = true; }
+  }
+  const employerCell = lines.flatMap(l => l.cells).find(c =>
+    /\b(inc|llc|l\.l\.c|corp|corporation|co|company|ltd|llp|university|college|academy|hospital|clinic|county|schools?|district)\b\.?$/i.test(c.text)
+    && c.text.length < 60 && !/\d{3}/.test(c.text));
+
+  const ytd = {};
+  ['grossPay', 'fedWithheld', 'stateWithheld', 'ssWithheld', 'medicareWithheld', 'preTax401kTraditional', 'roth401k',
+    'employerMatch', 'hsa', 'section125Health', 'otherPreTax'].forEach(k => { ytd[k] = Math.round(Math.max(0, found[k] || 0) * 100) / 100; });
+  return {
+    ok: ytd.grossPay > 0, ytd, sources, notes, unused, payDate, payFrequency: frequency, frequencyInferred,
+    employer: employerCell ? employerCell.text : '', medicareCheck: paystubMedicareCheck(ytd),
+  };
+};
+
+// The stub checks itself. Medicare is 1.45% of wages after pre-tax benefits,
+// plus 0.9% once the employer has paid $200,000, whatever the filing status. If
+// the figures read off the stub reproduce the Medicare it withheld, the right
+// lines were counted; if not, one was missed or misread.
+const paystubMedicareCheck = (ytd) => {
+  if (!(ytd.medicareWithheld > 0) || !(ytd.grossPay > 0)) return null;
+  const wages = Math.max(0, ytd.grossPay - n_(ytd.section125Health) - n_(ytd.hsa));
+  const expected = wages * FICA_MEDICARE_RATE + Math.max(0, wages - 200000) * FICA_ADDITIONAL_MEDICARE_RATE;
+  return { expected, withheld: ytd.medicareWithheld, wages,
+    agrees: Math.abs(expected - ytd.medicareWithheld) <= Math.max(2, expected * 0.005) };
+};
+
+// Put what a stub says onto an employer's row. The count of checks, the average
+// and anything carried over from last year give way to the stub; a chosen
+// deferral rate for the rest of the year stays.
+const withPaystub = (row, { ytd, payDate, payFrequency, employer }) => {
+  const keep = row.carriedFrom ? {} : row.remainder || {};
+  const { carriedFrom, ...rest } = row;
+  return {
+    ...rest,
+    employerLabel: row.employerLabel || employer || '',
+    asOfDate: payDate, asOfIsPayDate: true, payFrequency: payFrequency || row.payFrequency || 'biweekly',
+    ytd: { ...(row.ytd || {}), ...ytd },
+    remainder: ['deferralPercent', 'rothDeferralPercent'].reduce((o, k) => (Number.isFinite(keep[k]) ? { ...o, [k]: keep[k] } : o), {}),
+  };
+};
+
+// ── THE NEXT TAX YEAR ────────────────────────────────────────────────────────
+// The tab holds one tax year at a time and keeps the others beside it, so last
+// year can be finished in the spring while this year is already under way.
+const currentYearIsEmpty = (cy = {}) => !(cy.payroll || []).length && !(cy.k1s || []).length
+  && !Object.values(cy.otherIncome || {}).some(v => Number(v))
+  && !Object.values(cy.adjustments || {}).some(v => Number(v))
+  && !Object.entries(cy.deductions || {}).some(([k, v]) => k !== 'mode' && Number(v))
+  && !['federal', 'state'].some(k => ((cy.estimatedPayments || {})[k] || []).some(v => Number(v)))
+  && !Number((cy.priorYearReturn || {}).agi) && !Number((cy.priorYearReturn || {}).totalTax);
+
+const priorReturnFrom = (cy, pi) => {
+  const r = computeTaxReturn(buildTaxSituation(cy, pi));
+  return { taxYear: cy.taxYear, agi: Math.round(r.lines['11'].amount), totalTax: Math.round(r.lines['24'].amount), fromTab: true };
+};
+
+// A first estimate of `cy.taxYear + 1`: what usually repeats is carried (pay,
+// deferral and withholding rates, interest, dividends, K-1s, deductions) and
+// what belongs to the finished year is not (gains, payments, medical bills).
+const startNextTaxYear = (cy, pi) => {
+  const taxYear = cy.taxYear + 1;
+  const { otherYears, ...finished } = cy;
+  const share = (part, whole) => (whole > 0 ? (n_(part) / whole) * 100 : 0);
+  const payroll = (cy.payroll || []).map(row => {
+    const p = projectPayrollYearEnd(row, { taxYear: cy.taxYear, age: ageInTaxYear(pi, row.owner, cy.taxYear) });
+    const y = p.projected;
+    return {
+      id: row.id, owner: row.owner, employerLabel: row.employerLabel || '', payFrequency: row.payFrequency || 'biweekly',
+      asOfDate: `${taxYear}-01-01`, carriedFrom: cy.taxYear,
+      ytd: Object.keys(row.ytd || {}).reduce((o, k) => ({ ...o, [k]: 0 }), { grossPay: 0 }),
+      remainder: {
+        payPeriodsElapsed: 0, perPeriodGross: p.periodsPerYear > 0 ? Math.round(y.grossPay / p.periodsPerYear * 100) / 100 : 0,
+        deferralPercent: share(y.traditional401k, y.grossPay), rothDeferralPercent: share(y.roth401k, y.grossPay),
+        section125Health: y.section125Health, hsa: y.hsa, otherPreTax: y.otherPreTax,
+        federalWithheld: y.federalWithheld, stateWithheld: y.stateWithheld,
+      },
+    };
+  });
+  const other = cy.otherIncome || {};
+  const { medicalExpenses, ...deductions } = cy.deductions || { mode: 'auto' };
+  return {
+    ...finished, taxYear, payroll,
+    k1s: (cy.k1s || []).map(k => ({ ...k, boxes: { ...(k.boxes || {}) } })),
+    estimatedPayments: { federal: [0, 0, 0, 0], state: [0, 0, 0, 0] },
+    otherIncome: { ...other, shortTermGain: 0, longTermGain: 0, shortTermLossCarryforward: 0, longTermLossCarryforward: 0, otherIncome: 0 },
+    deductions,
+    priorYearReturn: priorReturnFrom(cy, pi),
+    otherYears: { ...(otherYears || {}), [cy.taxYear]: finished },
+  };
+};
+
+// Show a year already kept. Coming back to a year whose prior-year return was
+// filled from this tab refreshes it, so finishing 2026 updates 2027's target.
+const switchTaxYear = (cy, year, pi) => {
+  const { otherYears = {}, ...shown } = cy;
+  if (!otherYears[year] || year === cy.taxYear) return cy;
+  const { [year]: next, ...others } = otherYears;
+  const kept = { ...others, [cy.taxYear]: shown };
+  const before = kept[year - 1];
+  const priorYearReturn = before && (next.priorYearReturn || {}).fromTab ? priorReturnFrom(before, pi) : next.priorYearReturn;
+  return { ...next, priorYearReturn, otherYears: kept };
+};
+
+// The slice that describes `year`, whichever one is on screen.
+const currentYearSliceFor = (cy, year) =>
+  (cy && cy.taxYear !== year && cy.otherYears && cy.otherYears[year]) || cy;
+
 // Project one payroll row to December 31.
 //
 // `ytd` is taken verbatim from the stub — no derivation, no guessing. Only the
@@ -5725,12 +6114,15 @@ const projectPayrollYearEnd = (row = {}, opts = {}) => {
   // Checks in the whole year. Overridable because the standard figure is wrong
   // in a 27-check biweekly year or a 53-check weekly one, and being wrong here
   // misstates both the remaining run and the §402(g) projection.
+  const schedule = row.asOfIsPayDate ? payScheduleFrom(row.asOfDate, freq, taxYear) : null;
   const per = (Number.isFinite(rem.payPeriodsPerYear) && rem.payPeriodsPerYear > 0)
     ? rem.payPeriodsPerYear
+    : schedule ? schedule.elapsed + schedule.remaining
     : (PAY_PERIODS_PER_YEAR[freq] || PAY_PERIODS_PER_YEAR.biweekly);
 
-  // Checks so far. The override is the point; the estimate is the default.
-  const estimatedElapsed = payPeriodsElapsed(row.asOfDate, freq, taxYear, per);
+  // Checks so far. A payday counts exactly; any other date is an estimate, and
+  // the override corrects either.
+  const estimatedElapsed = schedule ? Math.min(per, schedule.elapsed) : payPeriodsElapsed(row.asOfDate, freq, taxYear, per);
   const elapsed = Number.isFinite(rem.payPeriodsElapsed)
     ? Math.max(0, Math.min(per, rem.payPeriodsElapsed))
     : estimatedElapsed;
@@ -5792,7 +6184,8 @@ const projectPayrollYearEnd = (row = {}, opts = {}) => {
   const roth = n_(ytd.roth401k) + remainderRoth;
   const s125 = n_(ytd.section125Health) + remainderS125;
   const hsa = n_(ytd.hsa) + remainderHSA;
-  const otherPreTax = n_(ytd.otherPreTax);
+  const otherPreTax = n_(ytd.otherPreTax) + (Number.isFinite(rem.otherPreTax) ? rem.otherPreTax
+    : n_(ytd.grossPay) > 0 ? remainderGross * n_(ytd.otherPreTax) / n_(ytd.grossPay) : 0);
 
   // The two wage bases. Roth deferrals appear in NEITHER subtraction — that is
   // the whole asymmetry.
@@ -5805,6 +6198,7 @@ const projectPayrollYearEnd = (row = {}, opts = {}) => {
     // What the calendar guessed, and whether the user has corrected it. Shown so
     // an off-by-one is visible rather than silently propagating into the gross.
     estimatedPeriodsElapsed: estimatedElapsed,
+    periodsExact: !!schedule,
     periodsElapsedOverridden: Number.isFinite(rem.payPeriodsElapsed),
     periodsPerYearOverridden: Number.isFinite(rem.payPeriodsPerYear) && rem.payPeriodsPerYear > 0,
     deferral: {
@@ -5821,7 +6215,7 @@ const projectPayrollYearEnd = (row = {}, opts = {}) => {
       traditional401k: traditional,
       roth401k: roth,
       employerMatch: n_(ytd.employerMatch) + n_(rem.employerMatch),
-      section125Health: s125, hsa,
+      section125Health: s125, hsa, otherPreTax,
       federalWithheld: n_(ytd.fedWithheld) + remainderFedWh,
       stateWithheld: n_(ytd.stateWithheld) + remainderStWh,
     },
@@ -6357,6 +6751,16 @@ const projectedWithdrawalRate = (projections, pi = {}) => {
   };
 };
 
+// The age that counts on a given year's return. The plan's ages move on with
+// the calendar, so last year's return would otherwise be worked out a year too
+// old: an extra 65+ deduction, a catch-up limit not yet earned.
+const ageInTaxYear = (pi, owner, taxYear) => {
+  const age = n_(owner === 'spouse' ? pi.spouseAge : pi.myAge);
+  const born = owner === 'spouse' ? pi.spouseBirthYear : pi.myBirthYear;
+  const now = new Date().getFullYear();
+  return taxYear !== now && born && age + born === now ? taxYear - born : age;
+};
+
 // ── Assemble a `situation` for computeTaxReturn from the currentYear slice ───
 // One place where the app's stored shape becomes the tax engine's input shape,
 // so the UI never has to know how a paystub turns into a 1040 line.
@@ -6366,7 +6770,7 @@ const buildTaxSituation = (cy = {}, pi = {}, opts = {}) => {
     row,
     projected: projectPayrollYearEnd(row, {
       taxYear,
-      age: row.owner === 'spouse' ? pi.spouseAge : pi.myAge,
+      age: ageInTaxYear(pi, row.owner, taxYear),
     }),
   }));
 
@@ -6379,8 +6783,8 @@ const buildTaxSituation = (cy = {}, pi = {}, opts = {}) => {
     state: pi.state || 'None',
     inflationRate: pi.inflationRate ?? 0.03,
     people: [
-      { age: n_(pi.myAge) },
-      ...(pi.filingStatus === 'married_joint' ? [{ age: n_(pi.spouseAge) }] : []),
+      { age: ageInTaxYear(pi, 'me', taxYear) },
+      ...(pi.filingStatus === 'married_joint' ? [{ age: ageInTaxYear(pi, 'spouse', taxYear) }] : []),
     ],
     w2: {
       wages: sum(p => p.fedTaxableWages),
@@ -10056,6 +10460,8 @@ function computeProjections(pi, accts, streams, assetList, events = [], recurrin
     // still contributing past their required beginning date.
     const priorYearEndBalances = { ...accountBalances };
     let solverResidual = 0, solverIterations = 0;
+    let conversionSaving = 0;     // premium a conversion saved, returned to savings
+    let conversionBillUnpaid = 0; // tax on a conversion that the portfolio could not cover
     // Bracket-fill withdrawal order for the year: sized before the solver, read
     // by the executor. Empty bracket means the plain priority order applies.
     let yearBracketFill = { bracket: '', room: 0 };
@@ -11565,6 +11971,106 @@ function computeProjections(pi, accts, streams, assetList, events = [], recurrin
     // conversion dollars went to the Roth, not to charity).
     const spendingPreTaxWithdrawals = preTaxWithdrawals;
 
+    // ── ONE PRICE FOR A CONVERSION YEAR ──────────────────────────────────────
+    // What the year owes on a given mix of income, component for component as the
+    // final calculation below settles it. Sizing a conversion and paying its bill
+    // both measure with this. They used to carry their own shorter versions, and
+    // each thing those left out came back as money: the retirement-income
+    // exemptions (Illinois, Mississippi, Iowa and Pennsylvania conversions drew
+    // $4–7k a year for state tax that was never due), dividends and gains pushed
+    // from the 0% rate into 15%, the early-withdrawal penalty on the draw, and
+    // the ACA credit a conversion costs.
+    //   ordinary  — every pre-tax dollar out this year, RMD and conversion included
+    //   gains     — realized gains plus qualified dividends
+    //   penalized — dollars of the funding draw carrying the 10% penalty
+    const conversionYearQCD = (charitablePercent > 0 && isRetired && myAge >= QCD_START_AGE && !opts.disableQCD)
+      ? Math.min(
+          desiredIncome * (charitablePercent / 100),
+          totalRMD + spendingPreTaxWithdrawals,
+          (effectiveFilingStatus === 'married_joint' ? 2 : 1)
+            * publishedFor('qcd', taxIndexYears, pi.inflationRate).table
+            * publishedFor('qcd', taxIndexYears, pi.inflationRate).factor)
+      : 0;
+    const priceConversionYear = ({ ordinary, gains, penalized = 0 }) => {
+      const nonSS = nonSSIncomeAfterDeduction + Math.max(0, ordinary - conversionYearQCD) + gains;
+      const ssT = calculateSocialSecurityTaxableAmount(totalSocialSecurity, nonSS, effectiveFilingStatus);
+      const agi = nonSS + ssT;
+      const ordinaryBase = Math.max(0, agi - gains);
+      const yearMagi = agi + preTaxDeduction;
+      const fed = calculateFederalTax(ordinaryBase, effectiveFilingStatus, taxIndexYears, pi.inflationRate, fedOpts(yearMagi));
+      const deduction = getFederalDeduction(effectiveFilingStatus, taxIndexYears, pi.inflationRate, fedOpts(yearMagi));
+      const taxableGains = Math.max(0, gains - Math.max(0, deduction - ordinaryBase));
+      const gainsTax = calculateCapitalGainsTax(taxableGains,
+        Math.max(0, ordinaryBase - deduction) + taxableGains, effectiveFilingStatus, taxIndexYears, pi.inflationRate);
+      const state = calculateStateTax(agi, pi.state, effectiveFilingStatus, taxIndexYears, pi.inflationRate, ssT, totalPension,
+        { totalSS: totalSocialSecurity, federalTaxPaid: fed, primaryAge: myAge, spouseAge: spouseAge, qualifiedRetirementWithdrawals: ordinary });
+      // IRMAA moves with this year's income only in the first two projection
+      // years; after that the surcharge is fixed by the year before last, and
+      // the conversion's own effect is funded as a known cost two years on.
+      const irmaa = irmaaLookbackMAGI === null && age65Count > 0
+        ? calculateIRMAASurcharge(yearMagi, effectiveFilingStatus, taxIndexYears, pi.inflationRate, age65Count).totalSurcharge : 0;
+      const aca = acaGrossPremium > 0 ? acaCredit(agi + (totalSocialSecurity - ssT)).netPremium : 0;
+      return fed + gainsTax + calculateNIIT(gains, yearMagi, effectiveFilingStatus) + state
+        + penalized * EARLY_WITHDRAWAL_PENALTY_RATE + irmaa + aca;
+    };
+    // The accounts that pay a conversion's tax, in order. "Pay from brokerage"
+    // means brokerage first, largest account first. If it cannot cover the bill
+    // the rest follows the normal withdrawal order, because the tax is owed
+    // either way: it used to go unpaid, which quietly took the money out of the
+    // year's spending instead.
+    const conversionFundingOrder = (balances) => {
+      const normal = priority.flatMap(category => accts.filter(a => getAccountTypes(category).includes(a.type)));
+      if (pi.rothConversionTaxSource !== 'brokerage') return normal;
+      const first = accts.filter(a => isBrokerageAccount(a.type))
+        .sort((a, b) => (balances[b.id] || 0) - (balances[a.id] || 0));
+      return [...first, ...normal.filter(a => !first.includes(a))];
+    };
+    // What a draw of `amount` to pay the conversion's bill would add to the year,
+    // taken in the same order the real draw takes it, without taking it.
+    const conversionTaxDraw = (amount, balances) => {
+      const out = { ordinary: 0, gains: 0, penalized: 0 };
+      let need = amount;
+      const take = (account) => {
+        const w = Math.min(balances[account.id] || 0, need);
+        if (!(w > 0)) return;
+        need -= w;
+        if (isPreTaxAccount(account.type)) {
+          out.ordinary += w;
+          out.penalized += w * penaltyShareFor(account);
+        } else if (isBrokerageAccount(account.type)) {
+          out.gains += w * (1 - (account.costBasisPercent ?? BROKERAGE_COST_BASIS_ESTIMATE));
+        } else if (isRothAccount(account.type)) {
+          const rd = rothDrawFromLayers(rothLayers[account.id], w,
+            account.owner === 'spouse' ? spouseAge : myAge, year, false);
+          out.ordinary += rd.taxable;
+          out.penalized += rd.penalized;
+        }
+      };
+      for (const account of conversionFundingOrder(balances)) if (need > 0) take(account);
+      return out;
+    };
+    // The bill for a conversion, and the draw that pays it. Each feeds the other
+    // (the draw is itself taxed), so they are walked up to where they agree.
+    // `before` is the year's price without the conversion. `from` is a bill known
+    // to be no larger than the answer (a smaller conversion's), to start nearer.
+    const settleConversionBill = (ordinaryBefore, conversion, balances, before, from = 0) => {
+      let bill = from, saving = 0, draw = conversionTaxDraw(from, balances);
+      for (let i = 0; i < 40; i++) {
+        const net = priceConversionYear({
+          ordinary: ordinaryBefore + conversion + draw.ordinary,
+          gains: brokerageCapitalGains + draw.gains, penalized: draw.penalized }) - before;
+        // Below the poverty line there is no marketplace credit, so a conversion
+        // that lifts income over it can save more than it costs.
+        if (i === 0) saving = Math.max(0, -net);
+        const next = Math.max(0, net);
+        const settled = Math.abs(next - bill) < 1;
+        bill = next;
+        draw = conversionTaxDraw(bill, balances);
+        if (settled) break;
+      }
+      return { bill, draw, saving };
+    };
+
     // ── ROTH CONVERSION ──────────────────────────────────────────────────────────
     // If the user has configured a planned Roth conversion strategy, execute it now.
     // Conversions move money from the largest pre-tax account to the largest Roth account.
@@ -11656,16 +12162,8 @@ function computeProjections(pi, accts, streams, assetList, events = [], recurrin
         // further down; both are capped by pre-tax income actually withdrawn for
         // spending, since conversion dollars and the conversion-tax draw go to the
         // Roth and the IRS rather than to charity.
-        const anticipatedQCD = (charitablePercent > 0 && isRetired && myAge >= QCD_START_AGE)
-          ? Math.min(
-              desiredIncome * (charitablePercent / 100),
-              totalRMD + spendingPreTaxWithdrawals,
-              (effectiveFilingStatus === 'married_joint' ? 2 : 1)
-                * publishedFor('qcd', taxIndexYears, pi.inflationRate).table
-                * publishedFor('qcd', taxIndexYears, pi.inflationRate).factor)
-          : 0;
         const ordinaryBeforeConversion = Math.max(0,
-          nonSSIncomeAfterDeduction + totalRMD + preTaxWithdrawals - anticipatedQCD);
+          nonSSIncomeAfterDeduction + totalRMD + preTaxWithdrawals - conversionYearQCD);
 
         const bracketIdx = RATE_TO_BRACKET_IDX[conversionBracket];
         // In IRMAA mode the ceiling is a MAGI edge, so no bracket label is
@@ -11688,13 +12186,15 @@ function computeProjections(pi, accts, streams, assetList, events = [], recurrin
           // extra taxable SS it drags in, less the deduction that X's own MAGI
           // supports. Capital gains are in the Pub 915 combined-income base (they
           // raise taxable SS) but not in the result (they stack above ordinary
-          // income at preferential rates).
-          const taxableAt = (X) => {
-            const nonSS = ordinaryBeforeConversion + X + brokerageCapitalGains;
+          // income at preferential rates). `draw` is what paying the tax adds.
+          const incomeAt = (X, draw) => {
+            const ordinary = ordinaryBeforeConversion + X + draw.ordinary;
+            const nonSS = ordinary + brokerageCapitalGains + draw.gains;
             const ssT = calculateSocialSecurityTaxableAmount(totalSocialSecurity, nonSS, effectiveFilingStatus);
-            return ordinaryBeforeConversion + X + ssT - deductionAt(nonSS + ssT + preTaxDeduction);
+            const yearMagi = nonSS + ssT + preTaxDeduction;
+            return { magi: yearMagi, taxable: ordinary + ssT - deductionAt(yearMagi) };
           };
-          // taxableAt is continuous and strictly increasing in X: each converted
+          // Taxable income is continuous and strictly increasing in X: each converted
           // dollar adds itself, up to $0.85 of newly taxable SS, and (inside the
           // senior-deduction phaseout band) up to $0.06 per person of lost
           // deduction. So the bracket top is found by bisection. A fixed-point
@@ -11721,109 +12221,33 @@ function computeProjections(pi, accts, streams, assetList, events = [], recurrin
           // to the dollar: on a real plan, ~$14-19k/yr spilling from 22% into 24%
           // in exactly the years the feature exists to keep cheap.
           //
-          // Only pre-tax draws do this. With rothConversionTaxSource ===
-          // 'brokerage' the bill is met from a taxable account, whose gains are
-          // preferential and consume no ordinary bracket space at all.
-          // Only the PRE-TAX share of that draw is ordinary income. A draw funded
-          // from a taxable account realizes preferential gains, which stack above
-          // ordinary income and consume no ordinary bracket room; a Roth draw is
-          // tax-free. So the correction has to follow the withdrawal order rather
-          // than assume the worst — a brokerage-first plan needs no correction at
-          // all, and applying one anyway would under-convert it.
-          const preTaxShareOfDraw = (amount, convertedAlready) => {
-            if (!(amount > 0)) return 0;
-            let need = amount, ordinary = 0;
+          // The draw follows the withdrawal order: pre-tax dollars are ordinary
+          // income, brokerage gains raise MAGI and taxable SS but take no bracket
+          // room of their own, and Roth dollars add nothing.
+          const taxDrawAt = (X) => {
             const bal = {};
             accts.forEach(a => { bal[a.id] = accountBalances[a.id] || 0; });
-            // The conversion itself comes out of pre-tax first, so it is not
-            // available to fund the tax bill.
-            let toRemove = convertedAlready || 0;
-            for (const a of accts) {
-              if (toRemove <= 0) break;
-              if (!isPreTaxAccount(a.type)) continue;
-              const cut = Math.min(bal[a.id], toRemove);
-              bal[a.id] -= cut; toRemove -= cut;
-            }
-            for (const category of priority) {
-              if (need <= 0) break;
-              const types = getAccountTypes(category);
-              for (const a of accts) {
-                if (!types.includes(a.type) || need <= 0) continue;
-                const w = Math.min(bal[a.id], need);
-                if (w <= 0) continue;
-                bal[a.id] -= w; need -= w;
-                if (isPreTaxAccount(a.type)) ordinary += w;
-              }
-            }
-            return ordinary;
+            // The conversion leaves the largest pre-tax account first, as it does
+            // below, so it is not there to fund its own bill.
+            const largest = (test) => accts.filter(a => test(a.type)).reduce((best, a) => (!best || bal[a.id] > bal[best.id] ? a : best), null);
+            const from = largest(isPreTaxAccount), to = largest(isRothAccount);
+            const moved = from ? Math.min(X, bal[from.id]) : 0;
+            if (from) bal[from.id] -= moved;
+            if (to) bal[to.id] += moved;
+            const settled = settleConversionBill(ordinaryNow, X, bal, priceNow, fits.bill);
+            if (X > 0) lastTry = { X, bill: settled.bill };
+            return settled.draw;
           };
-          const taxDrawIsOrdinary = pi.rothConversionTaxSource !== 'brokerage';
-          // What the year owes with no conversion — the baseline the incremental
-          // bill is measured against, mirroring the execution block below.
-          // NOTE: this baseline deliberately does NOT subtract the QCD, because the
-          // execution block below prices the real tax bill from the pre-QCD base.
-          // Estimating the bill from a lower base than the one actually used puts
-          // the same conversion in cheaper brackets and under-funds the draw, which
-          // reappears as an overshoot once the true bill is withdrawn. The QCD
-          // adjustment belongs in the bracket TARGET (ordinaryBeforeConversion),
-          // not in the tax-bill estimate.
-          const preConvNonSSForDraw = nonSSIncomeAfterDeduction + totalRMD + preTaxWithdrawals + brokerageCapitalGains;
-          const preConvSSForDraw = calculateSocialSecurityTaxableAmount(totalSocialSecurity, preConvNonSSForDraw, effectiveFilingStatus);
-          const preConvGrossForDraw = preConvNonSSForDraw + preConvSSForDraw;
-          const preConvFedForDraw = calculateFederalTax(preConvGrossForDraw, effectiveFilingStatus, taxIndexYears, pi.inflationRate, fedOpts(preConvGrossForDraw + preTaxDeduction));
-          const preConvStateForDraw = calculateStateTax(preConvGrossForDraw, pi.state, effectiveFilingStatus, taxIndexYears, pi.inflationRate, preConvSSForDraw, totalPension, { totalSS: totalSocialSecurity, federalTaxPaid: preConvFedForDraw, primaryAge: myAge, spouseAge: spouseAge });
-          // IRMAA moves with the conversion only in the first two projection years,
-          // where there is no 2-year MAGI history to look back on. Omitting it made
-          // the estimated bill too small by the surcharge, and the shortfall came
-          // back as an overshoot when the real bill was withdrawn.
-          const convMedicareEligibleForDraw = irmaaLookbackMAGI !== null ? 0 :
-            (primaryAlive && myAge >= 65 ? 1 : 0) +
-            (effectiveFilingStatus === 'married_joint' && spouseAlive && spouseAge >= 65 ? 1 : 0);
-          const irmaaAt = (gross) => convMedicareEligibleForDraw > 0
-            ? calculateIRMAASurcharge(gross + preTaxDeduction, effectiveFilingStatus, taxIndexYears, pi.inflationRate, convMedicareEligibleForDraw).totalSurcharge
-            : 0;
-          const preConvIRMAAForDraw = irmaaAt(preConvGrossForDraw);
-          // Extra ordinary income created by paying the tax on a conversion of X.
-          // Self-referential (a bigger draw is itself taxed), so iterate to a
-          // fixed point — the same shape as the execution block's loop.
-          const taxDrawOrdinaryAt = (X) => {
-            if (!taxDrawIsOrdinary || X <= 0) return 0;
-            let bill = 0, ordinaryFromDraw = 0;
-            for (let i = 0; i < 6; i++) {
-              const nonSS = preConvNonSSForDraw + X + ordinaryFromDraw;
-              const ssT = calculateSocialSecurityTaxableAmount(totalSocialSecurity, nonSS, effectiveFilingStatus);
-              const gross = nonSS + ssT;
-              const fed = calculateFederalTax(gross, effectiveFilingStatus, taxIndexYears, pi.inflationRate, fedOpts(gross + preTaxDeduction));
-              const st = calculateStateTax(gross, pi.state, effectiveFilingStatus, taxIndexYears, pi.inflationRate, ssT, totalPension, { totalSS: totalSocialSecurity, federalTaxPaid: fed, primaryAge: myAge, spouseAge: spouseAge });
-              const nextBill = Math.max(0, (fed - preConvFedForDraw) + (st - preConvStateForDraw)
-                + (irmaaAt(gross) - preConvIRMAAForDraw));
-              const nextOrdinary = preTaxShareOfDraw(nextBill, X);
-              const settled = Math.abs(nextBill - bill) < 1;
-              bill = nextBill; ordinaryFromDraw = nextOrdinary;
-              if (settled) break;
-            }
-            return ordinaryFromDraw;
-          };
-          // Total ordinary taxable income the year ends up with if X is converted.
-          const taxableWithDrawAt = (X) => taxableAt(X) + taxDrawOrdinaryAt(X);
+          const ordinaryNow = totalRMD + preTaxWithdrawals;
+          const priceNow = priceConversionYear({ ordinary: ordinaryNow, gains: brokerageCapitalGains });
+          // The largest conversion found to fit so far. Every later try is larger.
+          let fits = { X: 0, bill: 0 }, lastTry = null;
 
-          // MAGI the year ends up with if X is converted. Same shape as
-          // taxableAt but WITHOUT subtracting the deduction and WITH the pre-tax
-          // deduction added back — that is what the engine means by magi, and it
-          // is the base IRMAA is measured on. Deducting here instead would
-          // understate MAGI by the standard deduction and let every conversion
-          // sail a full deduction past the edge it was trying to respect.
-          const magiAt = (X) => {
-            const nonSS = ordinaryBeforeConversion + X + brokerageCapitalGains;
-            const ssT = calculateSocialSecurityTaxableAmount(totalSocialSecurity, nonSS, effectiveFilingStatus);
-            return nonSS + ssT + preTaxDeduction;
-          };
-          const magiWithDrawAt = (X) => magiAt(X) + taxDrawOrdinaryAt(X);
-
-          // One bisection, two ceilings. Both measures are continuous and
-          // strictly increasing in X — each converted dollar adds itself plus up
-          // to $0.85 of newly taxable SS — so the same search works for either.
-          const measureAt = conversionIrmaaTier !== null ? magiWithDrawAt : taxableWithDrawAt;
+          // One bisection, two ceilings. MAGI is what IRMAA is measured on: no
+          // deduction, and the pre-tax contributions added back. Both measures
+          // rise with X, so the same search works for either.
+          const measureAt = (X) => incomeAt(X, X > 0 ? taxDrawAt(X) : { ordinary: 0, gains: 0 })[
+            conversionIrmaaTier !== null ? 'magi' : 'taxable'];
           const cap = conversionIrmaaTier !== null ? irmaaCap : bracketCap;
 
           if (hiBound <= 0 || measureAt(0) >= cap) {
@@ -11834,12 +12258,17 @@ function computeProjections(pi, accts, streams, assetList, events = [], recurrin
             conversionLimit = 'ceiling';
           } else {
             conversionLimit = 'ceiling';
-            let lo = 0, hi = hiBound;
-            // Halve to sub-cent precision (typically ~30 steps; the 60-step bound
-            // covers any conceivable range and keeps the loop provably finite).
-            for (let i = 0; i < 60 && hi - lo > 0.005; i++) {
-              const mid = (lo + hi) / 2;
-              if (measureAt(mid) > cap) hi = mid; else lo = mid;
+            let lo = 0, hi = hiBound, atLo = measureAt(0) - cap, atHi = measureAt(hiBound) - cap;
+            // Close in to sub-cent precision. The measure is a near-straight line
+            // between kinks, so aim where a line between the two ends crosses,
+            // stepping a hair past it each side in turn so both ends move; halve
+            // instead on every third try, which bounds the search whatever the
+            // shape (an IRMAA or ACA step is a jump, not a line).
+            for (let i = 0; i < 120 && hi - lo > 0.005; i++) {
+              const cross = lo + (hi - lo) * (atLo / (atLo - atHi)) + (i % 3 === 0 ? 0.002 : -0.002);
+              const mid = i % 3 === 2 || !(cross > lo && cross < hi) ? (lo + hi) / 2 : cross;
+              const at = measureAt(mid) - cap;
+              if (at > 0) { hi = mid; atHi = at; } else { lo = mid; atLo = at; fits = lastTry; }
             }
             targetConversion = lo; // the side that never crosses the ceiling
           }
@@ -11930,167 +12359,63 @@ function computeProjections(pi, accts, streams, assetList, events = [], recurrin
           // tax-side effects (capital gains realized, ordinary income added) so
           // downstream tax calcs see the full picture (B5, B6).
           if (rothConversionThisYear > 0) {
-            // Price the conversion's incremental tax on top of the income the year
-            // ALREADY has: guaranteed income PLUS the spending withdrawals executed
-            // above (RMDs, voluntary pre-tax draws, realized gains) and the taxable
-            // SS that base implies. (Previously the delta was measured from the
-            // pre-withdrawal base, which priced the conversion in lower brackets
-            // and under-collected the tax — the gap silently reduced net income.)
-            const spendingPreTax = preTaxWithdrawals - rothConversionThisYear; // conversion itself was added above
-            const preConvNonSS = nonSSIncomeAfterDeduction + totalRMD + spendingPreTax + brokerageCapitalGains;
-            const preConvTaxableSS = calculateSocialSecurityTaxableAmount(totalSocialSecurity, preConvNonSS, effectiveFilingStatus);
-            const preConvGross = preConvNonSS + preConvTaxableSS;
-            const preConvFed = calculateFederalTax(preConvGross, effectiveFilingStatus, taxIndexYears, pi.inflationRate, fedOpts(preConvGross + preTaxDeduction));
-            const preConvState = calculateStateTax(preConvGross, pi.state, effectiveFilingStatus, taxIndexYears, pi.inflationRate, preConvTaxableSS, totalPension, { totalSS: totalSocialSecurity, federalTaxPaid: preConvFed, primaryAge: myAge, spouseAge: spouseAge });
-
-            // IRMAA: under the 2-year lookback this year's surcharge is fixed by
-            // past MAGI — the conversion's IRMAA impact lands two years from now,
-            // where that year's solver funds it as a known cost. Only in the first
-            // two projection years (no history → current-year approximation) does
-            // the conversion move THIS year's surcharge, so fund the delta then.
-            const convMedicareEligible = irmaaLookbackMAGI !== null ? 0 :
-              (primaryAlive && myAge >= 65 ? 1 : 0) +
-              (effectiveFilingStatus === 'married_joint' && spouseAlive && spouseAge >= 65 ? 1 : 0);
-            const preConvIRMAA = convMedicareEligible > 0
-              ? calculateIRMAASurcharge(preConvGross + preTaxDeduction, effectiveFilingStatus, taxIndexYears, pi.inflationRate, convMedicareEligible).totalSurcharge
-              : 0;
-
-            // The bill is paid with a portfolio draw that may itself be taxable
-            // (pre-tax dollars, or brokerage gains), which raises the bill again.
-            // Simulate the draw against current balances WITHOUT mutating them,
-            // and iterate to the fixed point (converges in a few passes). Gains
-            // in the funding draw are approximated at ordinary rates here; the
-            // final tax block below applies exact preferential LTCG treatment.
-            const simulateTaxDrawTaxable = (amount) => {
-              let need = amount, taxable = 0;
-              const bal = {};
-              accts.forEach(a => { bal[a.id] = accountBalances[a.id] || 0; });
-              const bookTaxable = (account, w) => {
-                if (isPreTaxAccount(account.type)) {
-                  taxable += w;
-                } else if (isBrokerageAccount(account.type)) {
-                  const basisPct = (account.costBasisPercent !== undefined && account.costBasisPercent !== null)
-                    ? account.costBasisPercent
-                    : BROKERAGE_COST_BASIS_ESTIMATE;
-                  taxable += w * (1 - basisPct);
-                } // Roth / HSA: tax-free
-              };
-              if (pi.rothConversionTaxSource === 'brokerage') {
-                const brokerageAccts = accts.filter(a => isBrokerageAccount(a.type) || isHSAAccount(a.type));
-                if (brokerageAccts.length > 0) {
-                  const src = brokerageAccts.reduce((best, a) => bal[a.id] > bal[best.id] ? a : best, brokerageAccts[0]);
-                  bookTaxable(src, Math.min(need, bal[src.id]));
-                }
-                return taxable; // any unfundable remainder stays unfunded (unchanged behavior)
-              }
-              for (const category of priority) {
-                if (need <= 0) break;
-                const types = getAccountTypes(category);
-                for (const account of accts) {
-                  if (!types.includes(account.type) || need <= 0) continue;
-                  const w = Math.min(bal[account.id], need);
-                  if (w <= 0) continue;
-                  bal[account.id] -= w;
-                  need -= w;
-                  bookTaxable(account, w);
-                }
-              }
-              return taxable;
-            };
-
-            let conversionTaxNeeded = 0;
-            let taxDrawTaxable = 0;
-            for (let i = 0; i < MAX_ITERATIONS_FOR_TAX_CALC; i++) {
-              const postConvNonSS = preConvNonSS + rothConversionThisYear + taxDrawTaxable;
-              const postConvTaxableSS = calculateSocialSecurityTaxableAmount(totalSocialSecurity, postConvNonSS, effectiveFilingStatus);
-              const postConvGross = postConvNonSS + postConvTaxableSS;
-              const postConvFed = calculateFederalTax(postConvGross, effectiveFilingStatus, taxIndexYears, pi.inflationRate, fedOpts(postConvGross + preTaxDeduction));
-              const postConvState = calculateStateTax(postConvGross, pi.state, effectiveFilingStatus, taxIndexYears, pi.inflationRate, postConvTaxableSS, totalPension, { totalSS: totalSocialSecurity, federalTaxPaid: postConvFed, primaryAge: myAge, spouseAge: spouseAge });
-              const postConvIRMAA = convMedicareEligible > 0
-                ? calculateIRMAASurcharge(postConvGross + preTaxDeduction, effectiveFilingStatus, taxIndexYears, pi.inflationRate, convMedicareEligible).totalSurcharge
-                : 0;
-              const nextBill = Math.max(0, (postConvFed - preConvFed) + (postConvState - preConvState) + (postConvIRMAA - preConvIRMAA));
-              const converged = Math.abs(nextBill - conversionTaxNeeded) < 1;
-              conversionTaxNeeded = nextBill;
-              taxDrawTaxable = simulateTaxDrawTaxable(nextBill);
-              if (converged) break;
+            // Priced on top of the income the year ALREADY has: guaranteed income
+            // plus the spending withdrawals executed above. The conversion itself
+            // was added to preTaxWithdrawals just now.
+            const ordinaryBefore = totalRMD + preTaxWithdrawals - rothConversionThisYear;
+            const settled = settleConversionBill(ordinaryBefore, rothConversionThisYear, accountBalances,
+              priceConversionYear({ ordinary: ordinaryBefore, gains: brokerageCapitalGains }));
+            let conversionTaxNeeded = settled.bill;
+            // The year's withdrawal was sized to pay the dearer premium. What the
+            // conversion saved goes back into savings, as an RMD surplus does.
+            if (settled.saving > 0) {
+              conversionSaving = settled.saving;
+              const home = accts.filter(a => a.type === 'brokerage')
+                .reduce((best, a) => (!best || accountBalances[a.id] > accountBalances[best.id]) ? a : best, null);
+              if (home) accountBalances[home.id] += conversionSaving; else excessReinvestmentPool += conversionSaving;
             }
 
-            if (conversionTaxNeeded > 0 && pi.rothConversionTaxSource === 'brokerage') {
-              // Pull from the largest brokerage (or HSA) account.
-              const brokerageAccts = accts.filter(a => isBrokerageAccount(a.type) || isHSAAccount(a.type));
-              if (brokerageAccts.length > 0) {
-                const brokerageSource = brokerageAccts.reduce((best, a) =>
-                  (accountBalances[a.id] || 0) > (accountBalances[best.id] || 0) ? a : best,
-                  brokerageAccts[0]);
-                const taxPayment = Math.min(conversionTaxNeeded, accountBalances[brokerageSource.id] || 0);
-                accountBalances[brokerageSource.id] -= taxPayment;
-                brokerageWithdrawals += taxPayment;
-                conversionTaxWithdrawal += taxPayment;
-                // B6: book the embedded capital gain so cap-gains tax and NIIT
-                // see it. HSA "qualified medical" withdrawals are tax-free, so
-                // only book gains for true brokerage accounts.
-                if (isBrokerageAccount(brokerageSource.type)) {
-                  const basisPct = (brokerageSource.costBasisPercent !== undefined && brokerageSource.costBasisPercent !== null)
-                    ? brokerageSource.costBasisPercent
-                    : BROKERAGE_COST_BASIS_ESTIMATE;
-                  brokerageBasisRecovered += taxPayment * basisPct;
-                  brokerageCapitalGains += taxPayment * (1 - basisPct);
-                }
-                conversionTaxNeeded -= taxPayment;
+            // Take it. The bill already includes the tax on this draw.
+            for (const account of conversionFundingOrder(accountBalances)) {
+              if (conversionTaxNeeded <= 0) break;
+              const w = Math.min(accountBalances[account.id], conversionTaxNeeded);
+              if (!(w > 0)) continue;
+              accountBalances[account.id] -= w;
+              conversionTaxNeeded -= w;
+              conversionTaxWithdrawal += w;
+              if (isPreTaxAccount(account.type)) {
+                preTaxWithdrawals += w;
+                // Paying the conversion tax out of pre-tax dollars IS a
+                // distribution, so it carries the §72(t) penalty even though
+                // the conversion itself does not.
+                penalizedWithdrawals += w * penaltyShareFor(account);
+              } else if (isBrokerageAccount(account.type)) {
+                brokerageWithdrawals += w;
+                const basisPct = (account.costBasisPercent !== undefined && account.costBasisPercent !== null)
+                  ? account.costBasisPercent
+                  : BROKERAGE_COST_BASIS_ESTIMATE;
+                brokerageBasisRecovered += w * basisPct;
+                brokerageCapitalGains += w * (1 - basisPct);
+              } else if (isRothAccount(account.type)) {
+                rothWithdrawals += w;
+                const rd = rothDrawFromLayers(rothLayers[account.id], w,
+                  account.owner === 'spouse' ? spouseAge : myAge, year, true);
+                rothUnseasonedDrawn += rd.unseasonedConv;
+                rothTaxableEarnings += rd.taxable;
+                penalizedWithdrawals += rd.penalized;
+                preTaxWithdrawals += rd.taxable;
+              } else if (isHSAAccount(account.type)) {
+                // NOTE: unlike the spending path above, this conversion-tax
+                // draw does not split at the qualified-expense line — it
+                // treats the whole draw as tax-free. Pre-existing behaviour,
+                // left as-is here; funding a Roth conversion's tax bill from
+                // an HSA is a corner of a corner. Reported under the HSA
+                // field rather than the Roth one so the row stays honest
+                // about which account the money left.
+                hsaQualifiedWithdrawals += w;
               }
             }
-
-            if (conversionTaxNeeded > 0 && pi.rothConversionTaxSource !== 'brokerage') {
-              // B5: default 'withdrawal' source. Pull the conversion tax bill
-              // from the user's normal priority order so the spending solver
-              // isn't left short. Approximate (no gross-up for the tax on this
-              // extra draw); the second-order effect is small and any residual
-              // shortfall flows naturally into next year's brokerage balance.
-              for (const category of priority) {
-                if (conversionTaxNeeded <= 0) break;
-                const types = getAccountTypes(category);
-                for (const account of accts) {
-                  if (!types.includes(account.type) || conversionTaxNeeded <= 0) continue;
-                  const w = Math.min(accountBalances[account.id], conversionTaxNeeded);
-                  if (w <= 0) continue;
-                  accountBalances[account.id] -= w;
-                  conversionTaxNeeded -= w;
-                  conversionTaxWithdrawal += w;
-                  if (isPreTaxAccount(account.type)) {
-                    preTaxWithdrawals += w;
-                    // Paying the conversion tax out of pre-tax dollars IS a
-                    // distribution, so it carries the §72(t) penalty even though
-                    // the conversion itself does not.
-                    penalizedWithdrawals += w * penaltyShareFor(account);
-                  } else if (isBrokerageAccount(account.type)) {
-                    brokerageWithdrawals += w;
-                    const basisPct = (account.costBasisPercent !== undefined && account.costBasisPercent !== null)
-                      ? account.costBasisPercent
-                      : BROKERAGE_COST_BASIS_ESTIMATE;
-                    brokerageBasisRecovered += w * basisPct;
-                    brokerageCapitalGains += w * (1 - basisPct);
-                  } else if (isRothAccount(account.type)) {
-                    rothWithdrawals += w;
-                    const rd = rothDrawFromLayers(rothLayers[account.id], w,
-                      account.owner === 'spouse' ? spouseAge : myAge, year, true);
-                    rothUnseasonedDrawn += rd.unseasonedConv;
-                    rothTaxableEarnings += rd.taxable;
-                    penalizedWithdrawals += rd.penalized;
-                    preTaxWithdrawals += rd.taxable;
-                  } else if (isHSAAccount(account.type)) {
-                    // NOTE: unlike the spending path above, this conversion-tax
-                    // draw does not split at the qualified-expense line — it
-                    // treats the whole draw as tax-free. Pre-existing behaviour,
-                    // left as-is here; funding a Roth conversion's tax bill from
-                    // an HSA is a corner of a corner. Reported under the HSA
-                    // field rather than the Roth one so the row stays honest
-                    // about which account the money left.
-                    hsaQualifiedWithdrawals += w;
-                  }
-                }
-              }
-            }
+            conversionBillUnpaid = conversionTaxNeeded;
           }
         }
       }
@@ -12349,7 +12674,8 @@ function computeProjections(pi, accts, streams, assetList, events = [], recurrin
       const stateTaxWithoutExcess = calculateStateTax(
         stateBaseWithoutExcess, pi.state, effectiveFilingStatus, taxIndexYears, pi.inflationRate,
         taxableSSWithoutExcess, finalRetirementIncome,
-        { federalTaxPaid: fedTaxWithoutExcess, primaryAge: myAge, spouseAge: spouseAge }
+        { totalSS: totalSocialSecurity, federalTaxPaid: fedTaxWithoutExcess, primaryAge: myAge, spouseAge: spouseAge,
+          qualifiedRetirementWithdrawals: Math.max(0, qualifiedRetirementWithdrawals - excessRMD) }
       );
       // Marginal tax = tax(with excess) − tax(without excess), attributable to excessRMD.
       // (Capital gains / NIIT / IRMAA aren't driven by the excess RMD here.)
@@ -12467,16 +12793,15 @@ function computeProjections(pi, accts, streams, assetList, events = [], recurrin
       + conversionTaxWithdrawal - federalTax - stateTax - totalFICA - irmaaSurcharge;
     // Only meaningful when the WITHDRAWAL solver was what set the year's
     // income: a voluntary draw beyond the RMD, in retirement, with the target
-    // fundable, and no Roth conversion. A year where Social Security or a
-    // forced RMD exceeds spending over-delivers on purpose, and that is not a
-    // miss. A conversion year is excluded because the conversion runs its own
-    // fixed-point loop for the tax it triggers, and the draw that pays that tax
-    // is booked through conversionTaxWithdrawal — measured against the spending
-    // target it read as a miss in 98.9% of conversion years and 0.4% of the
-    // rest, which is the signature of a wrong yardstick rather than a wrong
-    // solver.
+    // fundable. A year where Social Security or a forced RMD exceeds spending
+    // over-delivers on purpose, and that is not a miss. A conversion year counts:
+    // the draw that pays its tax is in conversionTaxWithdrawal and the tax itself
+    // in federalTax and stateTax, so the two have to cancel. (These years were
+    // left out until v2.70.0 as "the wrong yardstick". The yardstick was right;
+    // the conversion's bill was priced differently from the tax then charged.)
+    // Only a bill the whole portfolio could not pay is excused.
     const solverEngaged = isRetired && (portfolioWithdrawal > totalRMD + 1)
-      && unfundedShortfall <= 0 && (rothConversionThisYear || 0) <= 0;
+      && unfundedShortfall <= 0 && conversionBillUnpaid <= 1;
     // Measured against the SAME target the solver funds (adjustedDesiredIncome,
     // with the ACA premium as finally priced). It used to leave out one-time and
     // recurring expenses, so a year that funded a $178,000 roof to within $4 was
@@ -12485,7 +12810,7 @@ function computeProjections(pi, accts, streams, assetList, events = [], recurrin
     // from the thing being measured reports its own difference as the error.
     solverResidual = solverEngaged
       ? (desiredIncome + oneTimeExpenseTotal + healthcareExpense + totalRecurringExpenses
-         + Math.round(acaNetPremium)) - deliveredNet
+         + Math.round(acaNetPremium)) - (deliveredNet - conversionSaving)
       : 0;
 
     years.push({
@@ -13246,6 +13571,10 @@ const describePlanPatch = (state, patch) => {
     ALABAMA_TAX_BRACKETS, ALABAMA_PERSONAL_EXEMPTION,
     ALABAMA_OVER_65_RETIREMENT_EXCLUSION,
     getAlabamaStandardDeduction, calculateAlabamaTax,
+
+    // ── Current Year tab ──────────────────────────────────────────────────
+    payScheduleFrom, paystubLines, parsePaystub, paystubMedicareCheck, withPaystub,
+    currentYearIsEmpty, startNextTaxYear, switchTaxYear, currentYearSliceFor, ageInTaxYear,
 
     // ── FICA / payroll ────────────────────────────────────────────────────
     FICA_SS_RATE, FICA_SS_WAGE_BASE_2025, FICA_MEDICARE_RATE,
