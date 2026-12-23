@@ -468,7 +468,13 @@ function MobilePlanner() {
   // Restore saved inputs once (synchronous localStorage read) and use each as the initial
   // value, falling back to the default when a field isn't present in saved data.
   const saved = useMemo(() => loadMobileState(), []);
-  const [currentAge, setCurrentAge] = useState(saved.currentAge ?? MOBILE_DEFAULTS.currentAge);
+  // The year the current age was entered. The plan counts from this calendar
+  // year, so a saved age has to move with it (the desktop asks the same thing;
+  // see agesBehind there). Saves from before this existed are from 2026.
+  const thisYear = new Date().getFullYear();
+  const [ageYear, setAgeYear] = useState(saved.ageYear ?? (saved.currentAge === undefined ? thisYear : 2026));
+  const [currentAge, setCurrentAgeValue] = useState(saved.currentAge ?? MOBILE_DEFAULTS.currentAge);
+  const setCurrentAge = (v) => { setCurrentAgeValue(v); setAgeYear(thisYear); };
   const [retirementAge, setRetirementAge] = useState(saved.retirementAge ?? MOBILE_DEFAULTS.retirementAge);
   const [legacyAge, setLegacyAge] = useState(saved.legacyAge ?? MOBILE_DEFAULTS.legacyAge);
   const [portfolio, setPortfolio] = useState(saved.portfolio ?? MOBILE_DEFAULTS.portfolio);
@@ -518,17 +524,38 @@ function MobilePlanner() {
   // Auto-save all inputs to localStorage (debounced) whenever any of them change, so the app
   // remembers your parameters between visits. showDetails is a view toggle, not a parameter,
   // so it's intentionally excluded.
-  useEffect(() => {
-    const t = setTimeout(() => saveMobileState({
-      currentAge, retirementAge, legacyAge, portfolio, annualContribution, desiredSpending,
+  const saveInputs = () => saveMobileState({
+      currentAge, ageYear, retirementAge, legacyAge, portfolio, annualContribution, desiredSpending,
       contributionMode, currentSalary, contributionPercent,
       cagr, inflationRate, ssEnabled, ssMonthly, ssClaimAge, ssCola,
       pensionEnabled, pensionAnnual, pensionStartAge, pensionCola,
       otherEnabled, otherAnnual, otherStartAge, otherEndAge, otherCola,
       withdrawalStrategy, strategyRate,
-    }), SAVE_DEBOUNCE_MS);
-    return () => clearTimeout(t);
-  }, [currentAge, retirementAge, legacyAge, portfolio, annualContribution, desiredSpending,
+  });
+  const saveInputsRef = useRef(saveInputs);
+  saveInputsRef.current = saveInputs;
+  // Leaving the page saves at once; a phone may never let the timer below fire.
+  // Only when a save is waiting, so an idle page never writes over another tab.
+  const saveTimer = useRef(null);
+  useEffect(() => {
+    const saveNow = () => {
+      if (!saveTimer.current) return;
+      clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+      saveInputsRef.current();
+    };
+    const onHide = () => { if (document.visibilityState === 'hidden') saveNow(); };
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', saveNow);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', saveNow);
+    };
+  }, []);
+  useEffect(() => {
+    saveTimer.current = setTimeout(() => { saveTimer.current = null; saveInputsRef.current(); }, SAVE_DEBOUNCE_MS);
+    return () => clearTimeout(saveTimer.current);
+  }, [currentAge, ageYear, retirementAge, legacyAge, portfolio, annualContribution, desiredSpending,
       contributionMode, currentSalary, contributionPercent,
       cagr, inflationRate, ssEnabled, ssMonthly, ssClaimAge, ssCola,
       pensionEnabled, pensionAnnual, pensionStartAge, pensionCola,
@@ -811,6 +838,19 @@ function MobilePlanner() {
         <div className="mx-4 mt-3 px-3 py-2 rounded-lg border border-sky-700/50 bg-sky-900/20 text-xs text-sky-200 leading-relaxed">
           These are example numbers. Replace them with yours below — the results update as you go,
           and everything stays on this phone.
+        </div>
+      )}
+
+      {!isExample && ageYear < thisYear && (
+        <div className="mx-4 mt-3 px-3 py-2 rounded-lg border border-amber-600/50 bg-amber-900/20 text-xs text-amber-200 leading-relaxed">
+          It’s {thisYear}, and your age here is still {currentAge} from {ageYear}. Until it’s updated, retirement and
+          Social Security land late. Check your portfolio balance too.
+          <div className="flex gap-2 mt-2">
+            <button onClick={() => setCurrentAge(currentAge + thisYear - ageYear)}
+              className="px-3 py-1.5 rounded bg-amber-600 text-white font-semibold">Update to {currentAge + thisYear - ageYear}</button>
+            <button onClick={() => setAgeYear(thisYear)}
+              className="px-3 py-1.5 rounded border border-amber-600/50">{currentAge} is right</button>
+          </div>
         </div>
       )}
 

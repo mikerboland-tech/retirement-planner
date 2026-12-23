@@ -12,6 +12,17 @@
 // that a removed screen stays removed. What a page actually shows is
 // tests/smoke-ui.cjs: the built app, in a browser.
 //
+// The clock is fixed inside 2026. Most fixtures here state 2026 figures and let
+// the engine start from "today", so on 1 January 2027 thirty of them would have
+// failed with the app behaving correctly. Tests about other years pass the year,
+// and P160 covers the turn of the year itself.
+const RealDate = Date;
+const TEST_NOW = new RealDate(2026, 11, 1, 12).getTime();
+globalThis.Date = class Date extends RealDate {
+  constructor(...a) { if (a.length) super(...a); else super(TEST_NOW); }
+  static now() { return TEST_NOW; }
+};
+
 // Shared engine — same module the desktop + mobile JSX files load via <script src>.
 const engine = require('../engine.js');
 // The desktop app's source: the parts in src/desktop/, joined exactly as the
@@ -37,7 +48,7 @@ const definitionIn = (src, name) => {
   return out.join('\n').replace(/\s+$/, '');
 };
 const runDefinitions = (src, names, globals = {}) => require('vm').runInNewContext(
-  names.map(n => definitionIn(src, n)).join('\n') + `\n({ ${names.join(', ')} })`, { ...globals });
+  names.map(n => definitionIn(src, n)).join('\n') + `\n({ ${names.join(', ')} })`, { Date, ...globals });
 const desktopDefinition = (name) => definitionIn(DESKTOP_SRC, name);
 const runDesktop = (names, globals) => runDefinitions(DESKTOP_SRC, names, globals);
 console.log('Engine under test: ../engine.js (shared)');
@@ -15889,7 +15900,7 @@ section('P139 — Personal Info keeps what you type, and the FAQ describes the e
   eq(/savePersonalInfo|dirtyPI|Save Changes/.test(piCode), false, 'Personal Info has no Save button and no unsaved state');
   ok(/flushTimer\.current = setTimeout\(flushEdits, PERSONAL_INFO_WRITE_DELAY_MS\);/.test(pi),
     'every edit is written to the plan shortly after typing stops');
-  ok(/useEffect\(\(\) => \(\) => flushEdits\(\), \[flushEdits\]\);/.test(pi),
+  ok(/return \(\) => \{ pendingFormFlushers\.delete\(flushEdits\); flushEdits\(\); \};/.test(pi),
     'and leaving the tab mid-edit writes what is waiting instead of dropping it');
   const delay = Number((/const PERSONAL_INFO_WRITE_DELAY_MS = (\d+);/.exec(jsx) || [])[1]);
   ok(delay >= 200 && delay <= 1000, `the wait (${delay}ms) batches a keystroke burst without feeling laggy`);
@@ -16133,7 +16144,8 @@ section('P142 — the phone is one screen of your own numbers');
   ok(/<title>My Retirement Plan<\/title>/.test(html), 'in the browser tab too');
   // Every input starts from one table of defaults, so the screen can tell an
   // untouched example from the reader's own numbers.
-  const inits = mob.match(/useState\(saved\.(\w+) \?\? [^)]+\)/g) || [];
+  // ageYear is not an input: it is the year currentAge was entered.
+  const inits = (mob.match(/useState\(saved\.(\w+) \?\? [^)]+\)/g) || []).filter(x => !x.includes('saved.ageYear'));
   gt(inits.length, 20, 'the inputs restore from saved state');
   eq(inits.filter(x => !/\?\? MOBILE_DEFAULTS\./.test(x)).length, 0, 'every one of them defaults from MOBILE_DEFAULTS');
   ok(/const isExample = Object\.keys\(MOBILE_DEFAULTS\)\.every/.test(mob), 'the example is detected from that table');
@@ -17326,6 +17338,62 @@ section('P159 — the flat-tax states’ retirement breaks, and Alabama’s curr
   const rows = engine.computeProjections(pi, accts, ss, [], [], [], 2026, {});
   ok(rows.slice(0, 5).every(r => Math.abs(r.stateTax - r.stateTaxableIncome * 0.0499) < 1), 'Georgia’s shown taxable income times its rate is its tax, every year');
   eq(Object.keys(engine.STATE_TAX_CONFIG).length, 32, '31 states and DC run through the configured engine');
+}
+
+section('P160 — the turn of the year, and never saving over a plan');
+{
+  const { mergedPersonalInfo, agesBehind, withAgesAdvanced, withAgesConfirmed } = runDesktop(
+    ['mergedPersonalInfo', 'agesBehind', 'withAgesAdvanced', 'withAgesConfirmed'],
+    { DEFAULT_PERSONAL_INFO: engine.DEFAULT_PLAN_INFO });
+  const couple = { myAge: 62, myBirthYear: 1964, spouseAge: 60, spouseBirthYear: 1966, filingStatus: 'married_joint' };
+  eq(agesBehind(couple, 2026), null, 'nothing to update in the year the ages were entered');
+  eq(JSON.stringify(agesBehind(couple, 2027)), '{"me":63,"spouse":61}', 'a year later both ages are due');
+  eq(agesBehind({ ...couple, filingStatus: 'single' }, 2027).spouse, null, 'a single plan is not asked about a spouse');
+  const next = withAgesAdvanced(couple, 2028);
+  eq(next.myAge, 64, 'two years away moves two years');
+  eq(next.myBirthYear, 1964, 'and the birth year stays put');
+  eq(agesBehind(next, 2028), null, 'updating settles it');
+  const kept = withAgesConfirmed(couple, 2027);
+  eq(kept.myAge, 62, 'confirming keeps the age');
+  eq(agesBehind(kept, 2027), null, 'and settles it too');
+  eq(agesBehind(kept, 2028).me, 63, 'until the next year');
+  eq(mergedPersonalInfo({ myAge: 62, spouseAge: 60 }, 2026).myBirthYear, 1964, 'a missing birth year comes from the age, not the sample plan');
+  eq(mergedPersonalInfo({ myAge: 62, myBirthYear: 1991, spouseAge: 60 }, 2026).myBirthYear, 1964, 'and one already mixed up is repaired');
+  eq(mergedPersonalInfo(couple, 2027).myAge, 62, 'loading never changes an age by itself');
+
+  const at = (pi, year) => computeProjections({ ...engine.DEFAULT_PLAN_INFO, ...pi, myRetirementAge: 65, legacyAge: 90 },
+    [{ id: 1, name: 'k', type: '401k', owner: 'me', balance: 1e6, contribution: 0, cagr: 0.05, startAge: 62, stopAge: 65, contributor: 'me' }],
+    [], [], [], [], year).find(p => p.myAge === 65).year;
+  eq(at(couple, 2026), 2029, 'retiring at 65 is 2029, asked in 2026');
+  eq(at(couple, 2027), 2030, 'an age left behind makes it 2030');
+  eq(at(withAgesAdvanced(couple, 2027), 2027), 2029, 'and the update puts it back');
+
+  const plan = { personalInfo: { ...engine.DEFAULT_PLAN_INFO }, accounts: [], incomeStreams: [], assets: [], oneTimeEvents: [], recurringExpenses: [] };
+  const aged = engine.applyPlanPatch(plan, [{ op: 'set', target: 'personalInfo', field: 'myAge', value: 50 }]).state.personalInfo;
+  eq(aged.myBirthYear, 1976, 'an assistant edit to the age moves the birth year with it');
+
+  const decide = (year) => engine.detailedCurrentYearDecision({ yearsFromNow: 0, year, pi: { useDetailedCurrentYear: true },
+    currentYearReturn: { taxYear: 2026, lines: {} } });
+  eq(decide(2026).apply, true, "2026 paystubs describe the plan's 2026");
+  eq(decide(2027).reason, 'different-year', 'and are not used for its 2027');
+
+  // ── What counts as another tab's change ──────────────────────────────────
+  const { changedElsewhere } = runDesktop(['planBody', 'changedElsewhere']);
+  const raw = (n, t) => JSON.stringify({ accounts: [n], lastSaved: t, schemaVersion: 6 });
+  eq(changedElsewhere(raw(2, 'b'), raw(1, 'a'), { accounts: [1] }), true, 'a different plan in storage is a conflict');
+  eq(changedElsewhere(raw(1, 'b'), raw(1, 'a'), { accounts: [3] }), false, 'the same plan saved again is not');
+  eq(changedElsewhere(raw(2, 'b'), raw(1, 'a'), { accounts: [2] }), false, 'nor is one that matches this tab already');
+  eq(changedElsewhere(null, raw(1, 'a'), { accounts: [1] }), false, 'nor is cleared storage');
+
+  // ── Reading what is stored ───────────────────────────────────────────────
+  const read = (text) => runDesktop(['readStoredPlan'], { STORAGE_KEY: 'k', SCHEMA_VERSION: 6, migrations: {},
+    localStorage: { getItem: () => text }, console: { warn() {} } }).readStoredPlan();
+  eq(read(null).problem, null, 'no plan is not a problem');
+  eq(read('{"schemaVersion":7}').problem, 'newer', 'a newer plan is reported');
+  eq(read('{"accounts":[').problem, 'unreadable', 'so is a damaged one');
+  eq(read('[1]').problem, 'unreadable', 'and one that is not a plan');
+  eq(read('{"accounts":[').raw, '{"accounts":[', 'with the stored text kept');
+  eq(read('{"schemaVersion":6,"uiMode":"simple"}').data.uiMode, 'simple', 'a good one loads');
 }
 
 // ── Summary ──────────────────────────────────────────────────────────────────

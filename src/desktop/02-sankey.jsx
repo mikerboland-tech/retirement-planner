@@ -239,7 +239,7 @@ SankeyDiagram.displayName = 'SankeyDiagram';
 
 const STORAGE_KEY = 'retirement_planner_data';
 // Bump this whenever the persisted data shape changes in a way an older build
-// could not safely consume. loadFromStorage refuses to read anything with a
+// could not safely consume. readStoredPlan refuses to read anything with a
 // future schemaVersion so a downgrade doesn't silently shred the user's data (B8).
 // v2: account.contributionMode ('fixed' | 'percent') + employeePercent + employerMatchPercent
 //     are optional; absent → engine treats as 'fixed' so older saved scenarios still load.
@@ -741,47 +741,61 @@ const conversionModeLabel = (pi) => rothConversionModeLabel(pi, formatCurrency);
 
 const formatPercent = (value) => `${(value * 100).toFixed(1)}%`;
 
-// Load data from localStorage. Returns null when there is nothing usable —
-// missing key, parse error, OR a saved schemaVersion from a future build (B8).
-// Missing schemaVersion is treated as v0 (pre-versioning) and accepted; future
-// migrations can branch on saved.schemaVersion here.
-function loadFromStorage() {
+// Read the saved plan. `raw` is the stored text exactly as found, and `problem`
+// says why there is text but no plan: 'newer' (saved by a later version of the
+// app) or 'unreadable' (damaged). The caller must not write over a plan with a
+// problem until the reader has decided what to do with it — autosave used to
+// replace both kinds with the sample plan about half a second after opening.
+// Missing schemaVersion is treated as v0 (pre-versioning) and migrated.
+function readStoredPlan() {
+  let raw = null;
+  try { raw = localStorage.getItem(STORAGE_KEY); } catch (e) { return { data: null, raw: null, problem: null }; }
+  if (!raw) return { data: null, raw: null, problem: null };
   try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (!saved) return null;
-    const parsed = JSON.parse(saved);
-    if (parsed && typeof parsed.schemaVersion === 'number' && parsed.schemaVersion > SCHEMA_VERSION) {
-      console.warn(`Saved data is from a newer schema (v${parsed.schemaVersion}); this build only understands v${SCHEMA_VERSION}. Ignoring to avoid corruption.`);
-      return null;
-    }
-    // Run forward migrations. Until v3 this gated on version but never actually
-    // migrated, which was fine while every change was an optional field merged
-    // from defaults. A new top-level key is not that, so the runner is real now.
-    // Stops at the first missing step rather than skipping it, so a gap cannot
-    // silently apply a later migration to data that never got an earlier one.
-    let data = parsed;
-    let version = (data && typeof data.schemaVersion === 'number') ? data.schemaVersion : 0;
+    let data = JSON.parse(raw);
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return { data: null, raw, problem: 'unreadable' };
+    if (typeof data.schemaVersion === 'number' && data.schemaVersion > SCHEMA_VERSION) return { data: null, raw, problem: 'newer' };
+    // Forward migrations, in order. A version that only adds optional fields has
+    // no entry and is stepped over.
+    let version = typeof data.schemaVersion === 'number' ? data.schemaVersion : 0;
     while (version < SCHEMA_VERSION) {
       const next = version + 1;
       const migrate = migrations[next];
       if (migrate) data = migrate(data);
       version = next;
     }
-    return data;
+    return { data, raw, problem: null };
   } catch (e) {
-    console.error('Error loading from localStorage:', e);
+    console.warn('Could not read the saved plan:', e);
+    return { data: null, raw, problem: 'unreadable' };
   }
-  return null;
-};
+}
 
-// Save data to localStorage. Returns { ok: true } or { ok: false, reason } so
-// the caller can surface quota / private-mode failures instead of silently
+// What a stored plan SAYS, without when it was saved. Two tabs holding the same
+// plan write different text (the timestamp), and that is not a disagreement.
+function planBody(plan) {
+  try {
+    const { lastSaved, schemaVersion, ...rest } = typeof plan === 'string' ? JSON.parse(plan) : plan;
+    return JSON.stringify(rest);
+  } catch (e) { return null; }
+}
+
+// Has another tab saved a different plan since this one last read or wrote?
+// `lastRaw` is the text this tab last saw in storage, `mine` the plan it holds.
+function changedElsewhere(raw, lastRaw, mine) {
+  if (!raw || raw === lastRaw) return false;
+  const theirs = planBody(raw);
+  return theirs !== planBody(mine) && (!lastRaw || theirs !== planBody(lastRaw));
+}
+
+// Save data to localStorage. Returns { ok: true, raw } or { ok: false, reason }
+// so the caller can surface quota / private-mode failures instead of silently
 // losing the user's edits (B7).
 function saveToStorage(data) {
   try {
-    const payload = { ...data, schemaVersion: SCHEMA_VERSION };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    return { ok: true };
+    const raw = JSON.stringify({ ...data, schemaVersion: SCHEMA_VERSION });
+    localStorage.setItem(STORAGE_KEY, raw);
+    return { ok: true, raw };
   } catch (e) {
     console.error('Error saving to localStorage:', e);
     // QuotaExceededError is the common failure (large scenarios + big monte-carlo
@@ -791,6 +805,61 @@ function saveToStorage(data) {
     return { ok: false, reason: quota ? 'quota' : 'unknown', error: e };
   }
 };
+
+// Forms that hold an edit briefly before sending it to the plan register here,
+// so closing the page can collect what is still waiting.
+const pendingFormFlushers = new Set();
+
+function downloadText(text, name) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+// ── AGES AND THE CALENDAR ────────────────────────────────────────────────────
+// The plan stores an age, and the engine's first year is always this calendar
+// year. So a plan saved in December and opened in January was the same person a
+// year later at the same age: retirement, Social Security and RMDs all moved
+// back a year. The birth year is stored beside the age (year − age, refreshed
+// whenever the age is edited), which is what shows that time has passed.
+//
+// Saved personal info with today's defaults behind it. A birth year must come
+// from the plan's own age, never from the sample plan's birth year; one that
+// makes the person younger than their saved age is that same mix-up, already
+// written down by an earlier version.
+function mergedPersonalInfo(saved, year = new Date().getFullYear()) {
+  const own = saved || {};
+  const merged = { ...DEFAULT_PERSONAL_INFO, ...own };
+  if (!own.myBirthYear || year - own.myBirthYear < merged.myAge) merged.myBirthYear = year - merged.myAge;
+  if (!own.spouseBirthYear || year - own.spouseBirthYear < merged.spouseAge) merged.spouseBirthYear = year - merged.spouseAge;
+  return merged;
+}
+
+// The ages the plan should have this year, or null when they are right already.
+// The spouse is only asked about when the plan has one.
+function agesBehind(pi, year = new Date().getFullYear()) {
+  const due = (age, born) => (age > 0 && born > 0 && year - born > age ? year - born : null);
+  const me = due(pi.myAge, pi.myBirthYear);
+  const spouse = /^married/.test(pi.filingStatus || '') ? due(pi.spouseAge, pi.spouseBirthYear) : null;
+  return me || spouse ? { me, spouse } : null;
+}
+
+const withAgesAdvanced = (pi, year = new Date().getFullYear()) => ({
+  ...pi,
+  myAge: pi.myBirthYear > 0 ? Math.max(pi.myAge, year - pi.myBirthYear) : pi.myAge,
+  spouseAge: pi.spouseBirthYear > 0 ? Math.max(pi.spouseAge, year - pi.spouseBirthYear) : pi.spouseAge,
+});
+
+// "These ages are right": restate the birth years from them, so the question is
+// settled until next year.
+const withAgesConfirmed = (pi, year = new Date().getFullYear()) => ({
+  ...pi, myBirthYear: year - pi.myAge, spouseBirthYear: year - pi.spouseAge,
+});
 
 // ── LOCAL SNAPSHOT HISTORY ───────────────────────────────────────────────────
 // The whole plan lived in one localStorage key with nothing behind it. A bad
@@ -823,6 +892,23 @@ function readSnapshots() {
     const list = JSON.parse(raw);
     return Array.isArray(list) ? list : [];
   } catch (e) { return []; }
+}
+
+// Keep a plan that could not be opened, exactly as it was stored. Unlike
+// writeSnapshot this never gives up the existing history to make room: the
+// caller is told it failed and asks for a download instead.
+function keepRawCopy(raw, reason) {
+  try {
+    const list = readSnapshots();
+    if (list.some(x => x.body === raw)) return true;
+    list.unshift({ at: Date.now(), reason, body: raw });
+    while (list.length > MAX_SNAPSHOTS) {
+      const old = list.map(x => x.reason).lastIndexOf('auto');
+      list.splice(old > 0 ? old : list.length - 1, 1);
+    }
+    localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(list));
+    return true;
+  } catch (e) { return false; }
 }
 
 // `reason` is 'auto' for the routine copy and a short phrase for the ones taken

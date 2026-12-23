@@ -6226,11 +6226,17 @@ const sameCurrentYearBasis = (...projections) => {
   return flags.every(f => f === flags[0]);
 };
 
-const detailedCurrentYearDecision = ({ yearsFromNow, pi = {}, currentYearReturn = null,
+const detailedCurrentYearDecision = ({ yearsFromNow, year, pi = {}, currentYearReturn = null,
                                        portfolioWithdrawal = 0, rothConversion = 0 } = {}) => {
   if (!pi.useDetailedCurrentYear) return { apply: false, reason: 'not-enabled' };
   if (!currentYearReturn || !currentYearReturn.lines) return { apply: false, reason: 'no-return-supplied' };
   if (yearsFromNow !== 0) return { apply: false, reason: 'not-current-year' };
+  // Last year's paystubs do not describe this year. Once the calendar turns, the
+  // plan's first year is the new one and the return is still for the old.
+  if (year && currentYearReturn.taxYear && currentYearReturn.taxYear !== year) {
+    return { apply: false, reason: 'different-year',
+      message: `Detailed current-year figures were not applied: they are for ${currentYearReturn.taxYear}, and the plan now starts in ${year}.` };
+  }
   if (Math.abs(portfolioWithdrawal) > 0.5) {
     return { apply: false, reason: 'portfolio-withdrawal',
       message: 'Detailed current-year figures were not applied: this year draws from the portfolio, which the return you entered does not include.' };
@@ -12177,7 +12183,7 @@ function computeProjections(pi, accts, streams, assetList, events = [], recurrin
     // here, after the withdrawal solver has run, because one of the gates is
     // whether a draw happened (see detailedCurrentYearDecision).
     const detailedDecision = detailedCurrentYearDecision({
-      yearsFromNow, pi, currentYearReturn: opts.currentYearReturn,
+      yearsFromNow, year, pi, currentYearReturn: opts.currentYearReturn,
       portfolioWithdrawal, rothConversion: rothConversionThisYear,
     });
     const detailedFields = detailedDecision.apply ? taxFieldsFromReturn(opts.currentYearReturn) : null;
@@ -13119,6 +13125,14 @@ const applyPlanPatch = (state, patch, { nextId } = {}) => {
       next[o.target] = next[o.target].filter(r => !(r && r.id === o.raw.id));
     }
     applied.push(o);
+  });
+  // The birth year follows an edited age, as it does on Personal Info: RMDs read
+  // it, and it is how the app knows when a saved age is out of date.
+  const setField = (f) => applied.some(o => o.op === 'set' && o.field === f);
+  [['myAge', 'myBirthYear'], ['spouseAge', 'spouseBirthYear']].forEach(([age, born]) => {
+    if (setField(age) && !setField(born) && next.personalInfo[age] > 0) {
+      next.personalInfo[born] = new Date().getFullYear() - next.personalInfo[age];
+    }
   });
 
   return { state: next, applied, skipped: verdict.ops.filter(o => !o.valid), ok: verdict.ok };

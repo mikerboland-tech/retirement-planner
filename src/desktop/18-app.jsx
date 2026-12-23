@@ -38,7 +38,18 @@ function RetirementPlanner() {
   const [dataWarnings, setDataWarnings] = useState([]);
   // Single localStorage read for the whole component — savedData feeds both
   // the wizard check below and every state slice's initializer further down (B9).
-  const [savedData] = useState(() => loadFromStorage());
+  const [stored] = useState(readStoredPlan);
+  const savedData = stored.data;
+  // Saving is paused while either of these is up: a stored plan this version
+  // could not open, or a different plan saved by another tab. Both would
+  // otherwise be overwritten by whatever this page happens to hold. The ref is
+  // for the save path, which can run before a state change has rendered.
+  const [planProblem, setPlanProblem] = useState(stored.problem);
+  const [tabConflict, setTabConflict] = useState(false);
+  const savingPaused = useRef(!!stored.problem);
+  const lastRaw = useRef(stored.raw);
+  const [problemNeedsDownload, setProblemNeedsDownload] = useState(false);
+  const [agesDismissed, setAgesDismissed] = useState(false);
 
   const [showSetupWizard, setShowSetupWizard] = useState(() => !savedData);
 
@@ -104,21 +115,7 @@ function RetirementPlanner() {
   
   // savedData was hoisted above the wizard check (B9). State initializers below
   // re-use the same snapshot — one localStorage read per mount, not two.
-  const [personalInfo, setPersonalInfo] = useState(() => {
-    const currentYear = new Date().getFullYear();
-    // Merge saved data with defaults to ensure new fields are present
-    const merged = savedData?.personalInfo ? { ...DEFAULT_PERSONAL_INFO, ...savedData.personalInfo } : DEFAULT_PERSONAL_INFO;
-    
-    // Auto-calculate birth years if missing (for backward compatibility)
-    if (!merged.myBirthYear) {
-      merged.myBirthYear = currentYear - merged.myAge;
-    }
-    if (!merged.spouseBirthYear) {
-      merged.spouseBirthYear = currentYear - merged.spouseAge;
-    }
-    
-    return merged;
-  });
+  const [personalInfo, setPersonalInfo] = useState(() => mergedPersonalInfo(savedData?.personalInfo));
   
   const [accounts, setAccounts] = useState(() => {
     return savedData?.accounts || DEFAULT_ACCOUNTS;
@@ -256,7 +253,7 @@ function RetirementPlanner() {
   // whole plan, and it is exactly the kind of click people want back.
   const applyPlanAsBaseline = (plan) => {
     snapshotNow('before making a scenario the plan');
-    setPersonalInfo({ ...DEFAULT_PERSONAL_INFO, ...(plan.personalInfo || {}) });
+    setPersonalInfo(mergedPersonalInfo(plan.personalInfo));
     setAccounts((plan.accounts || []).map(a => ({ ...a })));
     setIncomeStreams((plan.incomeStreams || []).map(i => ({ ...i })));
     if (plan.assets) setAssets(plan.assets.map(a => ({ ...a })));
@@ -280,7 +277,7 @@ function RetirementPlanner() {
       // Loading a scenario replaces the working plan. If the edits on screen were
       // never saved to a scenario of their own, this is where they go.
       snapshotNow('before loading a scenario');
-      setPersonalInfo({ ...DEFAULT_PERSONAL_INFO, ...scenario.personalInfo });
+      setPersonalInfo(mergedPersonalInfo(scenario.personalInfo));
       // Always overwrite list fields — defaulting to [] so loading an older
       // scenario that predates a field (or that explicitly cleared it) wipes
       // the current values instead of leaving stale entries in place (B6).
@@ -306,26 +303,118 @@ function RetirementPlanner() {
     if (lastSavedPlan.current) writeSnapshot(lastSavedPlan.current, reason);
   };
 
+  // The plan as this render has it, for a save that cannot wait for an effect.
+  const latestPlan = useRef(null);
+  latestPlan.current = { personalInfo, accounts, incomeStreams, assets, oneTimeEvents, recurringExpenses, dashboardVisibility, sectionVisibility, uiMode, scenarios, currentYear: currentYearData, sandboxConfig };
+
+  const pauseForConflict = () => { savingPaused.current = true; setTabConflict(true); };
+
+  // Every save goes through here. It looks at what is stored before writing:
+  // each save is the whole plan, so writing over another tab's newer one would
+  // silently undo it. An unchanged plan is not written again, or simply opening
+  // a second tab would look like an edit to the first.
+  const persistPlan = () => {
+    if (savingPaused.current) return;
+    let raw = null;
+    try { raw = localStorage.getItem(STORAGE_KEY); } catch (e) { /* saveToStorage reports it */ }
+    const plan = latestPlan.current;
+    if (changedElsewhere(raw, lastRaw.current, plan)) { pauseForConflict(); return; }
+    const data = { ...plan, lastSaved: new Date().toISOString() };
+    const unchanged = raw && raw.includes(`"schemaVersion":${SCHEMA_VERSION}`) && planBody(raw) === planBody(data);
+    const result = unchanged ? { ok: true, raw } : saveToStorage(data);
+    if (result.ok) {
+      // Order matters: the plan is safely written before anything is spent on
+      // history, so a snapshot that hits quota can never cost the user the
+      // save it was meant to protect.
+      lastRaw.current = result.raw;
+      lastSavedPlan.current = data;
+      writeSnapshot(data, 'auto');
+      setSaveStatus('Saved');
+    } else if (result.reason === 'quota') {
+      // Surface the failure rather than letting users keep editing under the
+      // impression their work is being persisted (B7).
+      setSaveStatus('Save failed: browser storage full. Export your data.');
+    } else {
+      setSaveStatus('Save failed — see console for details.');
+    }
+  };
+  const persistRef = useRef(persistPlan);
+  persistRef.current = persistPlan;
+
+  // Leaving the page saves at once. The debounce below, and the form's own
+  // short wait before it, meant an edit made just before closing was lost.
+  // Hiding a page is the last event a phone or tablet reliably sends; on a
+  // real exit the field being typed in is committed too.
+  useEffect(() => {
+    const saveNow = (leaving) => {
+      ReactDOM.flushSync(() => {
+        if (leaving && document.activeElement && document.activeElement.blur) document.activeElement.blur();
+        pendingFormFlushers.forEach(f => f());
+      });
+      persistRef.current();
+    };
+    const onHide = () => { if (document.visibilityState === 'hidden') saveNow(false); };
+    const onLeave = () => saveNow(true);
+    // Another tab saved. Said straight away, before more is typed here.
+    const onStorage = (e) => {
+      if (e.key === STORAGE_KEY && !savingPaused.current
+          && changedElsewhere(e.newValue, lastRaw.current, latestPlan.current)) pauseForConflict();
+    };
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', onLeave);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', onLeave);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  // Keep this tab's plan after a conflict. The other tab's goes into the
+  // history first, so either choice can be undone.
+  const keepThisTab = () => {
+    let raw = null;
+    try { raw = localStorage.getItem(STORAGE_KEY); } catch (e) { /* storage off */ }
+    if (raw && !keepRawCopy(raw, 'from your other tab')
+        && !window.confirm('There is no room to keep a copy of the other tab’s plan. Replace it anyway?')) return;
+    lastRaw.current = raw;
+    savingPaused.current = false;
+    setTabConflict(false);
+    persistRef.current();
+  };
+
+  // Move on from a stored plan that could not be opened. Nothing is written over
+  // it until a copy is in the history, or the reader has downloaded one.
+  const leavePlanProblem = (then) => {
+    if (!keepRawCopy(stored.raw, 'could not be opened') && problemNeedsDownload !== 'done') {
+      setProblemNeedsDownload(true);
+      return;
+    }
+    savingPaused.current = false;
+    setPlanProblem(null);
+    persistRef.current();
+    if (then) then();
+  };
+  const downloadProblemPlan = () => {
+    downloadText(stored.raw, `retirement-plan-saved-copy-${new Date().toISOString().split('T')[0]}.json`);
+    setProblemNeedsDownload('done');
+  };
+
+  // A new calendar year since the ages were entered (see agesBehind).
+  const behind = agesDismissed || showSetupWizard || planProblem || tabConflict ? null : agesBehind(personalInfo);
+  const updateAges = () => {
+    snapshotNow('before updating ages');
+    setPersonalInfo(prev => withAgesAdvanced(prev));
+    // Saved scenarios carry their own ages, and are compared with this plan.
+    setScenarios(prev => prev.map(sc => (sc && sc.personalInfo
+      ? { ...sc, personalInfo: withAgesAdvanced(sc.personalInfo) } : sc)));
+    setSaveStatus('Ages updated');
+    setTimeout(() => setSaveStatus(''), 3000);
+  };
+
   // Auto-save to localStorage with debouncing to prevent excessive saves
   useEffect(() => {
-    const saveTimer = setTimeout(() => {
-      const data = { personalInfo, accounts, incomeStreams, assets, oneTimeEvents, recurringExpenses, dashboardVisibility, sectionVisibility, uiMode, scenarios, currentYear: currentYearData, sandboxConfig, lastSaved: new Date().toISOString() };
-      const result = saveToStorage(data);
-      if (result.ok) {
-        // Order matters: the plan is safely written before anything is spent on
-        // history, so a snapshot that hits quota can never cost the user the
-        // save it was meant to protect.
-        lastSavedPlan.current = data;
-        writeSnapshot(data, 'auto');
-        setSaveStatus('Saved');
-      } else if (result.reason === 'quota') {
-        // Surface the failure rather than letting users keep editing under the
-        // impression their work is being persisted (B7).
-        setSaveStatus('Save failed: browser storage full. Export your data.');
-      } else {
-        setSaveStatus('Save failed — see console for details.');
-      }
-    }, SAVE_DEBOUNCE_MS);
+    const saveTimer = setTimeout(() => persistRef.current(), SAVE_DEBOUNCE_MS);
     
     // Clear the save status after showing it
     const clearTimer = setTimeout(() => setSaveStatus(''), SAVE_DEBOUNCE_MS + 2000);
@@ -418,13 +507,7 @@ function RetirementPlanner() {
         }
         // Merge imported personalInfo with defaults to ensure new fields are present
         // This handles imports from older versions that may be missing newer fields
-        if (data.personalInfo) {
-          const currentYear = new Date().getFullYear();
-          const merged = { ...DEFAULT_PERSONAL_INFO, ...data.personalInfo };
-          if (!merged.myBirthYear) merged.myBirthYear = currentYear - merged.myAge;
-          if (!merged.spouseBirthYear) merged.spouseBirthYear = currentYear - merged.spouseAge;
-          setPersonalInfo(merged);
-        }
+        if (data.personalInfo) setPersonalInfo(mergedPersonalInfo(data.personalInfo));
         if (data.accounts) {
           // An export written before v4 can still carry contributor:'both'. The
           // localStorage migration never sees it, so the same split runs here —
@@ -1140,6 +1223,7 @@ function RetirementPlanner() {
             const pi = d.personalInfo || {};
             const bal = (d.accounts || []).reduce((t, a) => t + (a.balance || 0), 0);
             return {
+              newer: d.schemaVersion > SCHEMA_VERSION,
               accounts: (d.accounts || []).length,
               streams: (d.incomeStreams || []).length,
               balance: bal,
@@ -1162,7 +1246,7 @@ function RetirementPlanner() {
           // The copy about to be replaced is itself worth keeping — restoring the
           // wrong one should not be the mistake you cannot undo.
           snapshotNow('before restoring a copy');
-          setPersonalInfo({ ...DEFAULT_PERSONAL_INFO, ...(d.personalInfo || {}) });
+          setPersonalInfo(mergedPersonalInfo(d.personalInfo));
           setAccounts(d.accounts || []);
           setIncomeStreams(d.incomeStreams || []);
           setAssets(d.assets || []);
@@ -1216,7 +1300,11 @@ function RetirementPlanner() {
                                {d.spend ? <> · {formatCurrency(d.spend)}/yr</> : null}</>
                           ) : 'unreadable copy'}
                         </div>
-                        <button onClick={() => restore(snap)} className={buttonSecondary}>Restore</button>
+                        {d && !d.newer ? (
+                          <button onClick={() => restore(snap)} className={buttonSecondary}>Restore</button>
+                        ) : (
+                          <button onClick={() => downloadText(snap.body, 'retirement-plan-saved-copy.json')} className={buttonSecondary}>Download</button>
+                        )}
                       </div>
                     );
                   })}
@@ -1229,6 +1317,73 @@ function RetirementPlanner() {
           </div>
         );
       })()}
+
+      {behind && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className={`${cardStyle} max-w-lg w-full`} role="dialog" aria-label="Update your ages">
+            <h3 className="text-xl font-bold text-slate-100 mb-3">It’s {new Date().getFullYear()} — update your ages?</h3>
+            <p className="text-sm text-slate-300 leading-relaxed mb-3">
+              This plan still has the {behind.me && behind.spouse ? 'ages' : 'age'} from an earlier year. The plan counts
+              from today, so until this is updated, retirement, Social Security and required withdrawals all land late.
+            </p>
+            <ul className="text-sm text-slate-200 mb-3 space-y-1">
+              {behind.me && <li>You: {personalInfo.myAge} → <strong className="text-amber-400">{behind.me}</strong></li>}
+              {behind.spouse && <li>Your spouse: {personalInfo.spouseAge} → <strong className="text-amber-400">{behind.spouse}</strong></li>}
+            </ul>
+            <p className="text-xs text-slate-400 leading-relaxed mb-4">
+              These are the ages you reach this year. Your balances, pay and spending are not changed, so check
+              those too: the plan treats them as today’s figures. Saved scenarios get the same age update.
+            </p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button onClick={() => setAgesDismissed(true)} className="text-xs text-slate-400 hover:text-slate-200 px-2 py-1">Not now</button>
+              <button onClick={() => setPersonalInfo(prev => withAgesConfirmed(prev))} className={buttonSecondary}>The ages are right</button>
+              <button onClick={updateAges} className={buttonPrimary}>Update ages</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {planProblem && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4" style={{ zIndex: 100 }}>
+          <div className={`${cardStyle} max-w-lg w-full`} role="dialog" aria-label="Your saved plan could not be opened">
+            <h3 className="text-xl font-bold text-slate-100 mb-3">Your saved plan could not be opened</h3>
+            <p className="text-sm text-slate-300 leading-relaxed mb-3">
+              {planProblem === 'newer'
+                ? 'It was saved by a newer version of this app than the one now open. Reloading usually fetches the newer version and opens it.'
+                : 'The copy in this browser is damaged. Plan history may hold an earlier copy that opens.'}
+              {' '}Nothing has been changed or saved over it.
+            </p>
+            {problemNeedsDownload === true && (
+              <p className="text-sm text-amber-400 mb-3">
+                This browser has no room to keep a second copy. Download the saved plan first, then continue.
+              </p>
+            )}
+            <div className="flex flex-wrap justify-end gap-2">
+              <button onClick={downloadProblemPlan} className={buttonSecondary}>Download it</button>
+              <button onClick={() => leavePlanProblem()} className={buttonSecondary}>Start a new plan</button>
+              {planProblem === 'newer'
+                ? <button onClick={() => window.location.reload()} className={buttonPrimary}>Reload</button>
+                : <button onClick={() => leavePlanProblem(() => { setShowSetupWizard(false); setSnapshots(readSnapshots()); setShowSnapshots(true); })} className={buttonPrimary}>Open plan history</button>}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tabConflict && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4" style={{ zIndex: 100 }}>
+          <div className={`${cardStyle} max-w-lg w-full`} role="dialog" aria-label="Plan changed in another tab">
+            <h3 className="text-xl font-bold text-slate-100 mb-3">This plan was changed in another tab</h3>
+            <p className="text-sm text-slate-300 leading-relaxed mb-4">
+              Saving from here would undo those changes, so saving is paused. Load the latest plan, or keep the one
+              in this tab. If you keep this one, the other goes into Plan history.
+            </p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button onClick={keepThisTab} className={buttonSecondary}>Keep this tab’s plan</button>
+              <button onClick={() => window.location.reload()} className={buttonPrimary}>Load the latest</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {survivorNotice && (() => {
         // Say what moved in THIS plan, not what the feature does in general. The

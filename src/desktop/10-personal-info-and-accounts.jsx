@@ -33,7 +33,11 @@ function PersonalInfoTab({ onShowEverything, onOpenTaxPlanning, accounts, dataWa
     setPersonalInfo(prev => ({ ...prev, ...patch }));
   }, [setPersonalInfo]);
   // Leaving the tab mid-edit sends what is waiting instead of dropping it.
-  useEffect(() => () => flushEdits(), [flushEdits]);
+  // Closing the page does the same, through pendingFormFlushers.
+  useEffect(() => {
+    pendingFormFlushers.add(flushEdits);
+    return () => { pendingFormFlushers.delete(flushEdits); flushEdits(); };
+  }, [flushEdits]);
 
   const handleChange = (field, value) => {
     setLocalInfo(prev => ({ ...prev, [field]: value }));

@@ -124,7 +124,10 @@ const tab = async (page, label) => {
 // One visit per check. A failed assertion or a thrown error is recorded, the
 // page is closed and the run moves on, so one broken screen cannot hide the
 // rest — and every check ends by asking whether the page logged an error.
+// --only=<regex> runs just the checks whose names match, while working on one.
+const ONLY = (process.argv.find((a) => a.startsWith('--only=')) || '').slice(7);
 const check = async (browser, base, name, opts, fn) => {
+  if (ONLY && !new RegExp(ONLY, 'i').test(name)) return;
   let v;
   try {
     v = await visit(browser, base, opts);
@@ -328,6 +331,96 @@ const check = async (browser, base, name, opts, fn) => {
       await tab(v.page, 'AI Assistant');
       ok((await mainText(v.page)).includes('AI Assistant'), 'the tab renders its key setup');
       ok(!v.requests.some((u) => u.includes('anthropic.com')), 'and makes no request without a key');
+    });
+
+    // ── 7b. Saved plans are not lost ─────────────────────────────────────────
+    section('Saved plans');
+    const KEY = 'retirement_planner_data';
+    const stored = (p) => p.evaluate((k) => localStorage.getItem(k), KEY);
+    const incomeOf = async (p) => JSON.parse(await stored(p)).personalInfo;
+    const dialog = (p, name) => p.waitForSelector(`[role=dialog][aria-label="${name}"]`, { timeout: 8000 }).then(() => true, () => false);
+    // Replace the saved plan from a page that is not the app, then open the app.
+    const openWith = async (v, change, arg) => {
+      await v.page.waitForTimeout(900);
+      const raw = await stored(v.page);
+      await v.page.goto(`${base}/app.css`);
+      const next = change(raw, arg);
+      await v.page.evaluate(([k, t]) => localStorage.setItem(k, t), [KEY, next]);
+      await v.page.goto(`${base}/index.html`);
+      return next;
+    };
+    const edited = (raw, f) => { const d = JSON.parse(raw); f(d); return JSON.stringify(d); };
+    await check(browser, base, 'A new year', {}, async (v) => {
+      await openWith(v, (raw) => edited(raw, (d) => {
+        const y = new Date().getFullYear();
+        Object.assign(d.personalInfo, { filingStatus: 'married_joint', myAge: 50, myBirthYear: y - 51, spouseAge: 48, spouseBirthYear: y - 49 });
+      }));
+      ok(await dialog(v.page, 'Update your ages'), 'an age from last year is asked about');
+      await v.page.click('button:text-is("Update ages")');
+      await v.page.waitForTimeout(900);
+      const pi = await incomeOf(v.page);
+      ok(pi.myAge === 51 && pi.spouseAge === 49, 'and updated for both', `${pi.myAge}, ${pi.spouseAge}`);
+    });
+    for (const [what, change] of [
+      ['a newer version', (raw) => edited(raw, (d) => { d.schemaVersion = 99; })],
+      ['a damaged save', (raw) => raw.slice(0, 400)],
+    ]) {
+      await check(browser, base, what, {}, async (v) => {
+        const text = await openWith(v, change);
+        ok(await dialog(v.page, 'Your saved plan could not be opened'), `${what}: the page says so`);
+        await v.page.waitForTimeout(1200);
+        ok(await stored(v.page) === text, `${what}: and leaves it untouched`);
+        await v.page.click('button:text-is("Start a new plan")');
+        await v.page.waitForTimeout(900);
+        const kept = await v.page.evaluate((t) => JSON.parse(localStorage.getItem('retirement_planner_snapshots')).some((s) => s.body === t), text);
+        ok(kept && await stored(v.page) !== text, `${what}: starting over keeps a copy in the history`);
+      }).catch((e) => ok(false, what, e.message.split('\n')[0]));
+    }
+    await check(browser, base, 'Leaving straight after an edit', {}, async (v) => {
+      await tab(v.page, 'Personal Info');
+      await v.page.waitForTimeout(1200);
+      await v.page.selectOption('select[aria-label="Withdrawal strategy"]', 'vpw');
+      await v.page.goto(`${base}/app.css`);
+      ok((await incomeOf(v.page)).withdrawalStrategy === 'vpw', 'the edit is saved');
+    });
+    await check(browser, base, 'Two tabs', {}, async (v) => {
+      const strategyIn = async (p, id) => {
+        await p.click('aside >> text=Personal Info');
+        await p.selectOption('select[aria-label="Withdrawal strategy"]', id);
+        await p.waitForTimeout(1300);
+      };
+      await v.page.waitForTimeout(900);
+      const other = await v.page.context().newPage();
+      await other.goto(`${base}/index.html`);
+      await other.waitForSelector('main');
+      await other.waitForTimeout(1200);
+      ok(!(await v.page.$('[role=dialog][aria-label="Plan changed in another tab"]')), 'opening a second tab changes nothing in the first');
+      await strategyIn(other, 'percent');
+      ok(await dialog(v.page, 'Plan changed in another tab'), 'an edit in one is announced in the other');
+      ok((await incomeOf(v.page)).withdrawalStrategy === 'percent', 'and not overwritten');
+      await v.page.click('button:text-is("Load the latest")');
+      await v.page.waitForSelector('main');
+      await strategyIn(v.page, 'vpw');
+      ok(await dialog(other, 'Plan changed in another tab'), 'and the same the other way round');
+      await other.click('button:has-text("Keep this tab")');
+      await other.waitForTimeout(500);
+      const kept = await other.evaluate(() => JSON.parse(localStorage.getItem('retirement_planner_snapshots')).some((s) => s.reason === 'from your other tab' && s.body.includes('"withdrawalStrategy":"vpw"')));
+      ok((await incomeOf(other)).withdrawalStrategy === 'percent' && kept, 'keeping this tab saves it, with the other in the history');
+    });
+    await check(browser, base, 'Phone: a new year', { page: 'mobile.html', viewport: { width: 390, height: 844 } }, async (v) => {
+      await v.page.waitForTimeout(900);
+      await v.page.evaluate(() => {
+        const k = 'retirementWhatIf_mobile_v1';
+        const y = new Date().getFullYear();
+        window.__seed = JSON.stringify({ ...JSON.parse(localStorage.getItem(k)), currentAge: 58, ageYear: y - 1 });
+        localStorage.setItem(k, window.__seed);
+      });
+      await v.page.reload();
+      await v.page.click('text=Update to 59');
+      // Left before the save timer fires.
+      await v.page.goto(`${base}/app.css`);
+      const m = await v.page.evaluate(() => JSON.parse(localStorage.getItem('retirementWhatIf_mobile_v1')));
+      ok(m.currentAge === 59, 'the phone asks too, and saves on the way out', String(m.currentAge));
     });
 
     // ── 8. The phone page ────────────────────────────────────────────────────
