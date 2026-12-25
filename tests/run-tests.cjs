@@ -17516,6 +17516,31 @@ section('P162 — reading a paystub');
   eq(last.projected.grossPay, 68680, 'the last paycheck of the year adds nothing');
 }
 
+section('P165 — QBI from boxes 1 and 2 until box 20Z arrives');
+{
+  const ret = (k1) => engine.computeTaxReturn(engine.buildTaxSituation({ taxYear: 2026, payroll: [], otherIncome: { taxableInterest: 60000 },
+    k1s: [{ id: 1, label: 'A', isPassive: true, ...k1 }] }, { ...engine.DEFAULT_PLAN_INFO, filingStatus: 'married_joint', state: 'Texas' }));
+  const boxes = { b1_ordinaryBusiness: 50000, b2_rental: 10000, b13_deductions: 5000 };
+  eq(ret({ boxes }).qbi.deduction, 0, 'income alone does not claim the deduction');
+  approx(ret({ boxes, qbiQualifies: true }).qbi.deduction, 11000, 'a business that qualifies gets 20% of boxes 1 and 2 less 13', 1e-9);
+  approx(ret({ boxes: { ...boxes, b20z_qbi: 40000 }, qbiQualifies: true }).qbi.deduction, 8000, 'box 20Z replaces the estimate', 1e-9);
+  eq(ret({ boxes, qbiQualifies: true }).k1s[0].routed.qbi, 55000, 'and each K-1 reports what it counted');
+  eq(ret({ boxes, qbiQualifies: true }).qbi.limitPhase, 0, 'below the threshold, wages are not needed');
+  const high = ret({ boxes: { b1_ordinaryBusiness: 700000 }, qbiQualifies: true });
+  eq(high.qbi.limitPhase, 1, 'far above it, they decide everything');
+  eq(high.qbi.deduction, 0, 'so without them there is no deduction, and the page says why');
+  gt(ret({ boxes: { b1_ordinaryBusiness: 700000, b20z_w2Wages: 200000 }, qbiQualifies: true }).qbi.deduction, 99000, 'and entering wages restores it');
+}
+
+section('P164 — estimated tax payment dates');
+{
+  const due = (y) => engine.estimatedTaxDueDates(y).join(' ');
+  eq(due(2026), '2026-04-15 2026-06-15 2026-09-15 2027-01-15', '2026');
+  eq(due(2027), '2027-04-15 2027-06-15 2027-09-15 2028-01-18', '2027: a Saturday, then Martin Luther King Day');
+  eq(due(2022).slice(0, 10), '2022-04-18', '2022: Emancipation Day kept on the Friday');
+  eq(due(2023), '2023-04-18 2023-06-15 2023-09-15 2024-01-16', '2023: both holidays');
+}
+
 section('P163 — the Current Year tab moves on to the next year');
 {
   const pi = { ...engine.DEFAULT_PLAN_INFO, myAge: 64, myBirthYear: 1962, spouseAge: 60, spouseBirthYear: 1966, filingStatus: 'married_joint', state: 'Texas' };

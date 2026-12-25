@@ -493,6 +493,30 @@ const check = async (browser, base, name, opts, fn) => {
       ok(!v.requests.some((u) => !u.startsWith(base) && !/^(blob|data):/.test(u)), 'nothing left the site',
         v.requests.filter((u) => !u.startsWith(base)).join(' '));
 
+      await v.page.click('button:text-is("+ Add K-1")');
+      const box1 = v.page.locator('div:has(> label:text-is("1 — Ordinary business income")) input');
+      await box1.fill('50000'); await box1.blur();
+      await v.page.waitForTimeout(300);
+      ok(/No QBI deduction is being counted/.test(await mainText(v.page)), 'a K-1 with only box 1 says no QBI deduction is counted');
+      await v.page.click('text=This business qualifies for the QBI deduction');
+      await v.page.waitForTimeout(300);
+      ok(/line 13\): \$10,000/.test(await mainText(v.page)), 'and ticking the box counts it',
+        await v.page.locator('[aria-label="QBI deduction"]').innerText());
+      await box1.fill('900000'); await box1.blur();
+      await v.page.waitForTimeout(300);
+      ok(/depends on each business.s W-2 wages/.test(await mainText(v.page)), 'at high income it asks for W-2 wages');
+      await box1.fill('50000'); await box1.blur();
+      const federal = v.page.locator('[aria-label="federal estimated payments"] input');
+      ok(await federal.count() === 4 && /due Jan 15, 2027/.test(await mainText(v.page)), 'estimated payments have a section, with due dates');
+      await federal.nth(3).fill('2500'); await federal.nth(3).blur();
+      const alState = v.page.locator('[aria-label="state estimated payments"] input');
+      if (await alState.count()) { await alState.nth(3).fill('300'); await alState.nth(3).blur(); }
+      await v.page.waitForTimeout(1200);
+      const paid = await v.page.evaluate(() => JSON.parse(Object.values(localStorage).find((x) => x.includes('"currentYear"'))).currentYear.estimatedPayments);
+      ok(paid.federal[3] === 2500 && paid.state[3] === 300, 'and both are saved without a button', JSON.stringify(paid));
+      ok(/Federal estimated payments so far\s*\$2,500/.test(await mainText(v.page)), 'and counted');
+      ok(/saves by itself/.test(await mainText(v.page)), 'the page says it saves itself');
+      await v.page.locator('[aria-label="federal estimated payments"]').scrollIntoViewIfNeeded();
       await v.page.click('button:text-is("Start 2027")');
       await v.page.waitForTimeout(400);
       let text = await mainText(v.page);

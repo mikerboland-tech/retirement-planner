@@ -514,6 +514,9 @@ function PayrollRow({ row, onChange, onDelete, projected, hasSpouse }) {
 function K1Row({ k1, onChange, onDelete, detail }) {
   const [open, setOpen] = React.useState(!k1.label);
   const setBox = (k, v) => onChange({ ...k1, boxes: { ...k1.boxes, [k]: v } });
+  const b = k1.boxes || {};
+  const businessIncome = (b.b1_ordinaryBusiness || 0) + (b.b2_rental || 0) - (b.b13_deductions || 0);
+  const has20Z = !!b.b20z_qbi;
 
   return (
     <div className="bg-slate-800/40 border border-slate-700/50 rounded-lg p-3 mb-3">
@@ -559,6 +562,20 @@ function K1Row({ k1, onChange, onDelete, detail }) {
         </div>
       )}
 
+      {!has20Z && businessIncome !== 0 && (
+        <label className="flex items-start gap-2 text-xs mb-2 cursor-pointer text-slate-300">
+          <input type="checkbox" className="w-4 h-4 mt-px accent-amber-500" checked={!!k1.qbiQualifies}
+            onChange={(e) => onChange({ ...k1, qbiQualifies: e.target.checked })} />
+          <span>This business qualifies for the QBI deduction
+            <span className={`block text-[11px] ${k1.qbiQualifies ? 'text-slate-500' : 'text-amber-300'}`}>
+              {k1.qbiQualifies
+                ? `Counting ${formatCurrency(businessIncome)} from boxes 1, 2 and 13. The figure in box 20 code Z replaces it when you enter it.`
+                : 'No QBI deduction is being counted for this K-1. Tick this if it qualifies, or enter box 20 code Z.'}
+            </span>
+          </span>
+        </label>
+      )}
+
       {open && (
         <div className="border-t border-slate-700/50 pt-3">
           <p className="text-[11px] text-slate-500 mb-2">
@@ -587,6 +604,12 @@ function K1Row({ k1, onChange, onDelete, detail }) {
               hint="Limits deductible losses (§704(d)); distributions beyond it are taxable gain (§731)." />
             <MoneyField label="Suspended passive loss carried in" value={k1.suspendedLossCarryforward} onChange={(v) => onChange({ ...k1, suspendedLossCarryforward: v })} />
           </div>
+          {(has20Z || k1.qbiQualifies) && (
+            <label className="flex items-center gap-2 text-xs text-slate-400 cursor-pointer">
+              <input type="checkbox" className="w-4 h-4 accent-amber-500" checked={!!b.isSSTB} onChange={(e) => setBox('isSSTB', e.target.checked)} />
+              A service business such as health, law, accounting, consulting or finance (loses the QBI deduction at high incomes)
+            </label>
+          )}
         </div>
       )}
     </div>
@@ -897,7 +920,64 @@ function PaystubReview({ stub, setStub, payroll, taxYear, hasSpouse, age, onUse,
   );
 }
 
-function CurrentYearTab({ snapshotNow, detailLevel, sectionVisibility, setSectionVisibility, currentYearData, setCurrentYearData, personalInfo, projections, setPersonalInfo }) {
+// Estimated payments, federal and state, by due date. The totals flow into line
+// 26, the safe harbor and the state balance.
+function EstimatedPayments({ cy, r, stateName, onChange, needsPriorYear, withholdingLeft }) {
+  const due = estimatedTaxDueDates(cy.taxYear);
+  const show = (d) => new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  const today = new Date(); const now = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const next = due.find(d => d >= now);
+  const paid = (k) => ((cy.estimatedPayments || {})[k] || []).reduce((t, v) => t + (Number(v) || 0), 0);
+  const setOne = (k, q, v) => {
+    const list = [0, 1, 2, 3].map(n => ((cy.estimatedPayments || {})[k] || [])[n] || 0);
+    list[q] = v;
+    onChange({ [k]: list });
+  };
+  const hasState = r.state.tax > 0 || paid('state') > 0;
+  const short = r.safeHarbor.shortfall;
+  return (
+    <div className="border border-slate-700 bg-slate-800/40 rounded-lg p-4 mb-5">
+      <h5 className="text-sm font-semibold text-slate-100">Estimated tax payments</h5>
+      <p className="text-sm text-slate-400 mt-1 mb-3">
+        Payments you sent in yourself for {cy.taxYear}, not tax taken from paychecks. Include last year&rsquo;s refund
+        in the first box if you had it applied to {cy.taxYear}.
+      </p>
+      {['federal', ...(hasState ? ['state'] : [])].map(k => (
+        <div key={k} className="mb-3">
+          <p className="text-xs font-medium text-slate-300 mb-1">{k === 'federal' ? 'Federal' : `${stateName} state`}</p>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2" role="group" aria-label={`${k} estimated payments`}>
+            {due.map((d, q) => (
+              <MoneyField key={q} label={k === 'federal' ? `${q + 1} · due ${show(d)}` : `Payment ${q + 1}`}
+                value={((cy.estimatedPayments || {})[k] || [])[q]} onChange={(v) => setOne(k, q, v)} />
+            ))}
+          </div>
+        </div>
+      ))}
+      {hasState && <p className="text-[11px] text-slate-500 mb-3">State due dates are usually the same or close. Check with your state.</p>}
+
+      <div className="text-xs text-slate-300 space-y-1 border-t border-slate-700/50 pt-3">
+        <div className="flex justify-between"><span>Federal estimated payments so far</span><span className="text-slate-100">{formatCurrency(paid('federal'))}</span></div>
+        <div className="flex justify-between"><span>Federal tax still owed after these and withholding</span>
+          <span className="text-slate-100">{formatCurrency(r.lines['37'].amount)}</span></div>
+        {hasState && <div className="flex justify-between"><span>{stateName} tax still owed</span>
+          <span className="text-slate-100">{formatCurrency(Math.max(0, r.state.balance))}</span></div>}
+      </div>
+      <div className={`mt-3 text-xs px-3 py-2 rounded ${short > 0 ? 'bg-amber-900/25 text-amber-300' : 'bg-emerald-900/25 text-emerald-300'}`}>
+        {short > 0
+          ? <><strong>{formatCurrency(short)}</strong> more reaches the federal amount that avoids an underpayment penalty.
+              {next ? ` The next payment is due ${show(next)}.` : ' The last payment date has passed.'}
+              {withholdingLeft && ' Your remaining paychecks’ withholding is already counted.'}
+              {' '}Each payment is judged by its own due date, so catching up later can still leave a small penalty.</>
+          : 'Your payments and withholding reach the federal amount that avoids an underpayment penalty.'}
+        {needsPriorYear && <div className="mt-1">
+          This uses 90% of this year&rsquo;s tax. Enter last year&rsquo;s return at the bottom of this section to test the other rule, which is often lower.
+        </div>}
+      </div>
+    </div>
+  );
+}
+
+function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibility, setSectionVisibility, currentYearData, setCurrentYearData, personalInfo, projections, setPersonalInfo }) {
   const [openInfoCard, setOpenInfoCard] = React.useState(null);
   const [showPrior, setShowPrior] = React.useState(false);
   const [rateOverride, setRateOverride] = React.useState(null);
@@ -1001,6 +1081,11 @@ function CurrentYearTab({ snapshotNow, detailLevel, sectionVisibility, setSectio
               Everything else here plans decades out. This plans the months you have left —
               what you have already earned, deferred and withheld, and what that makes the
               December decisions worth.
+            </p>
+            <p className="text-xs text-slate-500 mt-2">
+              Everything here saves by itself in this browser as you enter it, so there is no Save button.{' '}
+              <button onClick={openBackup} className="text-amber-400 hover:text-amber-300 underline">Download a backup</button>
+              {' '}to keep a copy or move it to another device.
             </p>
           </div>
           <InfoCard
@@ -1150,6 +1235,17 @@ function CurrentYearTab({ snapshotNow, detailLevel, sectionVisibility, setSectio
               onDelete={() => set({ k1s: cy.k1s.filter(x => x.id !== k1.id) })}
             />
           ))}
+          {(cy.k1s || []).length > 0 && (
+            <div className="text-xs text-slate-300" aria-label="QBI deduction">
+              QBI deduction this year (line 13): <strong className="text-slate-100">{formatCurrency(r.qbi.deduction)}</strong>
+              {r.qbi.limitPhase > 0 && r.k1s.some(k => k.routed.qbi > 0 && !k.routed.qbiW2Wages && !k.routed.qbiUbia) && (
+                <p className="text-amber-300 mt-1">
+                  Your taxable income is above the level where the deduction depends on each business&rsquo;s W-2 wages and
+                  property. Enter those from box 20 code Z, or it will read too low.
+                </p>
+              )}
+            </div>
+          )}
         </div>
       </HideableBlock>
 
@@ -1158,6 +1254,9 @@ function CurrentYearTab({ snapshotNow, detailLevel, sectionVisibility, setSectio
         {/* ── Other income, deductions, payments, prior year ─────────────── */}
         <div className={cardStyle}>
           <h4 className="text-lg font-semibold text-slate-100 mb-3">Everything else</h4>
+          <EstimatedPayments cy={cy} r={r} stateName={personalInfo.state || 'State'}
+            needsPriorYear={r.safeHarbor.priorYearTest === null} withholdingLeft={totalRemainingPeriods > 0}
+            onChange={(patch) => setIn('estimatedPayments', patch)} />
           <p className="text-[11px] text-slate-500 mb-2">Investment income outside a K-1.</p>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-4">
             <MoneyField label="Taxable interest" value={cy.otherIncome.taxableInterest} onChange={(v) => setIn('otherIncome', { taxableInterest: v })} />
@@ -1183,19 +1282,6 @@ function CurrentYearTab({ snapshotNow, detailLevel, sectionVisibility, setSectio
             <MoneyField label="Direct HSA (not payroll)" value={cy.adjustments.hsaDirectContribution} onChange={(v) => setIn('adjustments', { hsaDirectContribution: v })}
               hint="Only contributions you made outside payroll. A payroll HSA already came out of Box 1." />
             <MoneyField label="Deductible IRA" value={cy.adjustments.deductibleIRA} onChange={(v) => setIn('adjustments', { deductibleIRA: v })} />
-          </div>
-
-          <p className="text-[11px] text-slate-500 mb-2">Estimated tax payments already made.</p>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-4">
-            {[0, 1, 2, 3].map(q => (
-              <MoneyField key={q} label={`Federal Q${q + 1}`}
-                value={(cy.estimatedPayments.federal || [])[q]}
-                onChange={(v) => {
-                  const next = [...(cy.estimatedPayments.federal || [0, 0, 0, 0])];
-                  next[q] = v;
-                  setIn('estimatedPayments', { federal: next });
-                }} />
-            ))}
           </div>
 
           <button onClick={() => setShowPrior(!showPrior)}
@@ -1463,10 +1549,10 @@ function CurrentYearTab({ snapshotNow, detailLevel, sectionVisibility, setSectio
                     <> Raising withholding by about <strong>{formatCurrency(perCheckBump)}</strong> per paycheck
                     across your {totalRemainingPeriods} remaining checks would close it.</>
                   )}
-                  <div className="text-[11px] mt-1 text-amber-400/80">
+                  {totalRemainingPeriods > 0 && <div className="text-[11px] mt-1 text-amber-400/80">
                     Withholding counts as paid evenly across the year no matter when it is withheld, so a
                     December increase cures an underpayment that a Q4 estimated payment would not.
-                  </div>
+                  </div>}
                 </div>
               ) : (
                 <div className="mt-2 px-3 py-2 rounded bg-emerald-900/25 text-emerald-300">

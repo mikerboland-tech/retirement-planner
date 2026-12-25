@@ -4969,7 +4969,11 @@ const routeK1 = (k1) => {
     // Cash out. Not income; reduces basis and can trigger §731 gain.
     distributions: n_(b.b19_distributions),
     // §199A attributes.
-    qbi: n_(b.b20z_qbi),
+    // Box 20 code Z when the K-1 has it. Until then, for a business its owner says
+    // qualifies, the income in boxes 1 and 2 less box 13 is the usual measure.
+    qbi: n_(b.b20z_qbi) || (k1 && k1.qbiQualifies
+      ? n_(b.b1_ordinaryBusiness) + n_(b.b2_rental) - n_(b.b13_deductions) : 0),
+    qbiEstimated: !n_(b.b20z_qbi) && !!(k1 && k1.qbiQualifies),
     qbiW2Wages: n_(b.b20z_w2Wages),
     qbiUbia: n_(b.b20z_ubia),
     isSSTB: !!b.isSSTB,
@@ -5170,6 +5174,7 @@ const qbiDeduction = ({ businesses = [], taxableIncomeBeforeQBI = 0, netCapitalG
     overallCap,
     threshold, phaseInRange: range, phase,
     netQBI: totalQBI,
+    limitPhase: phase,   // 0: income below the threshold, so wages and property do not matter
     positiveQBI, negativeQBI, lossOffsetShare: offsetShare,
     // §199A(c)(2): a net qualified business loss carries to next year.
     negativeQBICarryforward: Math.max(0, -totalQBI),
@@ -6031,6 +6036,23 @@ const withPaystub = (row, { ytd, payDate, payFrequency, employer }) => {
     ytd: { ...(row.ytd || {}), ...ytd },
     remainder: ['deferralPercent', 'rothDeferralPercent'].reduce((o, k) => (Number.isFinite(keep[k]) ? { ...o, [k]: keep[k] } : o), {}),
   };
+};
+
+// Federal estimated payment dates for a tax year (§6654(c)). A date on a weekend
+// or holiday moves to the next business day: Emancipation Day in Washington moves
+// some Aprils, and Martin Luther King Day some Januaries.
+const estimatedTaxDueDates = (taxYear) => {
+  const iso = (d) => d.toISOString().slice(0, 10), day = 86400000;
+  const holidays = [taxYear, taxYear + 1].flatMap(y => {
+    const e = new Date(Date.UTC(y, 3, 16)), w = e.getUTCDay();
+    const mlk = new Date(Date.UTC(y, 0, 15 + (8 - new Date(Date.UTC(y, 0, 15)).getUTCDay()) % 7));
+    return [iso(new Date(e.getTime() + (w === 6 ? -day : w === 0 ? day : 0))), iso(mlk)];
+  });
+  return [[taxYear, 3], [taxYear, 5], [taxYear, 8], [taxYear + 1, 0]].map(([y, m]) => {
+    let d = new Date(Date.UTC(y, m, 15));
+    while (d.getUTCDay() % 6 === 0 || holidays.includes(iso(d))) d = new Date(d.getTime() + day);
+    return iso(d);
+  });
 };
 
 // ── THE NEXT TAX YEAR ────────────────────────────────────────────────────────
@@ -13573,7 +13595,7 @@ const describePlanPatch = (state, patch) => {
     getAlabamaStandardDeduction, calculateAlabamaTax,
 
     // ── Current Year tab ──────────────────────────────────────────────────
-    payScheduleFrom, paystubLines, parsePaystub, paystubMedicareCheck, withPaystub,
+    payScheduleFrom, estimatedTaxDueDates, paystubLines, parsePaystub, paystubMedicareCheck, withPaystub,
     currentYearIsEmpty, startNextTaxYear, switchTaxYear, currentYearSliceFor, ageInTaxYear,
 
     // ── FICA / payroll ────────────────────────────────────────────────────
