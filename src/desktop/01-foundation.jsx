@@ -50,6 +50,7 @@ const {
   computeProjections, compareClaimingScenarios,
   conversionCostComponents, conversionCostAudit, topMarginalBracket,
   computeTaxReturn, buildTaxSituation, compareTraditionalVsRoth,
+  parseTaxDocument, TAX_FORMS, taxFormCheck, addPastTaxYear, FIRST_RETURN_YEAR,
   estimatedTaxDueDates, parsePaystub, paystubMedicareCheck, withPaystub,
   currentYearIsEmpty, startNextTaxYear, switchTaxYear, currentYearSliceFor, ageInTaxYear,
   projectPayrollYearEnd, marginalRateOn, saltCapFor, projectedWithdrawalRate,

@@ -465,6 +465,47 @@ const check = async (browser, base, name, opts, fn) => {
       ok(await v.page.$eval('select[aria-label="Withdrawal strategy"]', (el) => el.value) === 'vpw', 'phone: the strategy is remembered');
     });
 
+    section('Current Year: tax forms, and a year already filed');
+    await check(browser, base, 'Tax forms', {}, async (v) => {
+      const { W2, pdf } = require('./paystub-fixture.cjs');
+      await v.page.clock.setFixedTime(new Date('2026-12-23T12:00:00'));
+      await v.page.reload(); await v.page.waitForSelector('main');
+      await tab(v.page, 'currentyear');
+      await v.page.click('button:text-is("Add 2025")');
+      await v.page.waitForSelector('text=Current Year (2025)');
+      ok(await v.page.locator('text=What to do about it').count() === 0, 'a finished year offers no December decisions');
+      const upload = (files) => v.page.setInputFiles('input[aria-label="Upload tax forms"]', files.map(([name, buffer]) => ({ name, mimeType: 'application/pdf', buffer })));
+      await upload([['w2.pdf', pdf(W2)], ['scan.pdf', pdf([['Holiday newsletter', 40, 40]])]]);
+      const card = v.page.locator('[aria-label="Check your tax form"]');
+      await card.waitFor();
+      ok(/match the wages/.test(await card.innerText()), 'a W-2 is read and its own taxes agree');
+      ok(/Nothing could be read from scan\.pdf/.test(await mainText(v.page)), 'and a file that could not be read is named');
+      await card.locator('button:text-is("Use this form")').click();
+      await v.page.waitForTimeout(400);
+      const text = await mainText(v.page);
+      ok(/W-2 · Example Widgets LLC/.test(text), 'the form is listed');
+      ok(/1z\s+Wages, salaries, tips\s+\$120,000/.test(text) && /11a\s+Adjusted gross income\s+\$120,000/.test(text), 'and lands on the 2025 line numbers');
+      ok(/Standard deduction \(standard\)\s+\$31,500|\$31,500/.test(text), 'with the 2025 standard deduction');
+      const saved = await v.page.evaluate(() => JSON.stringify(localStorage));
+      ok(!/Sample Road|Anytown/.test(saved), 'the address on the form is not kept');
+      await v.page.locator('button:text-is("Compare")').click();
+      const filed = v.page.locator('[aria-label="Filed return comparison"]');
+      await filed.locator('input[aria-label="Filed line 1z"]').fill('121000');
+      await filed.locator('input[aria-label="Filed line 1z"]').blur();
+      await v.page.waitForTimeout(300);
+      ok(/Start with line 1z/.test(await filed.innerText()), 'the comparison points to the first line that differs', (await filed.innerText()).slice(0, 200));
+      await filed.locator('input[aria-label="Filed line 1z"]').fill('120000');
+      await filed.locator('input[aria-label="Filed line 1z"]').blur();
+      await v.page.waitForTimeout(300);
+      ok(/you entered matches/.test(await filed.innerText()), 'and says when they agree');
+      await v.page.locator('select[aria-label="Add a form"]').selectOption('1099int');
+      await v.page.waitForTimeout(200);
+      ok(/These add to the amounts/.test(await mainText(v.page)), 'a form can be typed in by hand');
+      await v.page.click('button:text-is("2026")');
+      await v.page.waitForSelector('text=Current Year (2026)');
+      ok(!/Example Widgets/.test(await mainText(v.page)), 'and 2026 keeps its own forms');
+    });
+
     section('Current Year: a paystub from a PDF, and the next year');
     await check(browser, base, 'Paystub upload', {}, async (v) => {
       const { STUB, pdf } = require('./paystub-fixture.cjs');
@@ -500,7 +541,7 @@ const check = async (browser, base, name, opts, fn) => {
       ok(/No QBI deduction is being counted/.test(await mainText(v.page)), 'a K-1 with only box 1 says no QBI deduction is counted');
       await v.page.click('text=This business qualifies for the QBI deduction');
       await v.page.waitForTimeout(300);
-      ok(/line 13\): \$10,000/.test(await mainText(v.page)), 'and ticking the box counts it',
+      ok(/line 13b\): \$10,000/.test(await mainText(v.page)), 'and ticking the box counts it',
         await v.page.locator('[aria-label="QBI deduction"]').innerText());
       await box1.fill('900000'); await box1.blur();
       await v.page.waitForTimeout(300);

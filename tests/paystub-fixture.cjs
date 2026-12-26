@@ -44,4 +44,16 @@ const pdf = (list) => {
   return Buffer.from(out, 'latin1');
 };
 
-module.exports = { STUB, items, pdf, right };
+// An invented W-2: the IRS wording in each box, the amount beneath it.
+const box = (label, value, x, y) => [[label, x, y], [value, x + 20, y + 13]];
+const W2 = [
+  ['Form W-2 Wage and Tax Statement 2025', 40, 30],
+  ["c Employer's name, address, and ZIP code", 40, 60], ['Example Widgets LLC', 44, 73], ['12 Sample Road, Anytown AL 35000', 44, 86],
+  ...box('1 Wages, tips, other comp.', '120,000.00', 300, 60), ...box('2 Federal income tax withheld', '14,000.00', 430, 60),
+  ...box('3 Social security wages', '125,000.00', 300, 90), ...box('4 Social security tax withheld', '7,750.00', 430, 90),
+  ...box('5 Medicare wages and tips', '125,000.00', 300, 120), ...box('6 Medicare tax withheld', '1,812.50', 430, 120),
+  ...box('12a See instructions for box 12', '5,000.00', 430, 150), ['D', 432, 163],
+  ...box('16 State wages', '119,000.00', 200, 200), ...box('17 State income tax', '4,400.00', 300, 200), ...box('19 Local income tax', '600.00', 430, 200),
+];
+
+module.exports = { STUB, W2, items, pdf, right };

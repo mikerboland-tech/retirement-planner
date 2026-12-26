@@ -387,9 +387,11 @@ const SECTION_MANIFEST = {
   ],
   currentyear: [
     { id: 'payroll',            label: 'Paychecks',                      level: 'essential' },
+    { id: 'taxForms',           label: 'W-2s, 1099s and 1098s',          level: 'essential' },
     { id: 'k1s',                label: 'Schedule K-1s',                  level: 'standard' },
     { id: 'otherIncome',        label: 'Everything else',                level: 'standard' },
     { id: 'form1040',           label: 'Projected Form 1040',            level: 'essential' },
+    { id: 'filed',              label: 'Compare with your filed return', level: 'standard' },
     { id: 'decisions',          label: 'What to do about it',            level: 'standard' },
     { id: 'feedPlan',           label: 'Use these figures in the plan',  level: 'advanced' },
   ],
@@ -606,6 +608,12 @@ const DEFAULT_CURRENT_YEAR = {
   // One row per person per employer. `ytd` is copied straight off a paystub —
   // the stub's own YTD columns are the input, so nothing has to be derived.
   payroll: [],
+  // Year-end forms. A W-2 replaces the paycheck estimate it names; the others add
+  // to what is typed under Everything else.
+  w2s: [],
+  forms: [],
+  credits: {},
+  filedReturn: {},
   // One row per K-1, laid out by box number so it can be filled in from the form.
   k1s: [],
   estimatedPayments: { federal: [0, 0, 0, 0], state: [0, 0, 0, 0] },

@@ -517,12 +517,15 @@ function K1Row({ k1, onChange, onDelete, detail }) {
   const b = k1.boxes || {};
   const businessIncome = (b.b1_ordinaryBusiness || 0) + (b.b2_rental || 0) - (b.b13_deductions || 0);
   const has20Z = !!b.b20z_qbi;
+  const scorp = k1.entityType === 'scorp';
+  const boxes = TAX_FORMS[scorp ? 'k1s' : 'k1p'].fields.filter(([key]) => key);
+  const z = scorp ? '17V' : '20Z';
 
   return (
     <div className="bg-slate-800/40 border border-slate-700/50 rounded-lg p-3 mb-3">
       <div className="flex flex-wrap items-end gap-2 mb-2">
         <div className="flex-1 min-w-[160px]">
-          <label className="block text-[11px] text-slate-400 mb-1">Partnership (optional label)</label>
+          <label className="block text-[11px] text-slate-400 mb-1">Business (optional label)</label>
           <input
             type="text" value={k1.label || ''} placeholder="e.g. Partnership A"
             onChange={(e) => onChange({ ...k1, label: e.target.value })}
@@ -542,6 +545,12 @@ function K1Row({ k1, onChange, onDelete, detail }) {
             ]}
             className="bg-slate-900/70 border border-slate-600/50 rounded px-2 py-1.5 text-sm text-slate-100"
           />
+        </div>
+        <div>
+          <label className="block text-[11px] text-slate-400 mb-1">Form</label>
+          <GridSelect value={scorp ? 'scorp' : 'partnership'} onChange={(e) => onChange({ ...k1, entityType: e.target.value })}
+            options={[{ value: 'partnership', label: '1065 (partnership, LLC)' }, { value: 'scorp', label: '1120-S (S corporation)' }]}
+            className="bg-slate-900/70 border border-slate-600/50 rounded px-2 py-1.5 text-sm text-slate-100" />
         </div>
         <button onClick={() => setOpen(!open)}
           className="px-2 py-1.5 text-xs bg-slate-700 hover:bg-slate-600 text-slate-200 rounded">
@@ -569,8 +578,8 @@ function K1Row({ k1, onChange, onDelete, detail }) {
           <span>This business qualifies for the QBI deduction
             <span className={`block text-[11px] ${k1.qbiQualifies ? 'text-slate-500' : 'text-amber-300'}`}>
               {k1.qbiQualifies
-                ? `Counting ${formatCurrency(businessIncome)} from boxes 1, 2 and 13. The figure in box 20 code Z replaces it when you enter it.`
-                : 'No QBI deduction is being counted for this K-1. Tick this if it qualifies, or enter box 20 code Z.'}
+                ? `Counting ${formatCurrency(businessIncome)} from boxes 1, 2 and 13. The figure in box ${scorp ? '17 code V' : '20 code Z'} replaces it when you enter it.`
+                : 'No QBI deduction is being counted for this K-1. Tick this if it qualifies, or enter the figure from its section 199A statement.'}
             </span>
           </span>
         </label>
@@ -583,23 +592,16 @@ function K1Row({ k1, onChange, onDelete, detail }) {
             own 1040 lines and keep their own tax treatment, which is why they are entered separately.
           </p>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
-            <MoneyField label="1 — Ordinary business income" value={k1.boxes.b1_ordinaryBusiness} onChange={(v) => setBox('b1_ordinaryBusiness', v)} />
-            <MoneyField label="2 — Net rental real estate" value={k1.boxes.b2_rental} onChange={(v) => setBox('b2_rental', v)} />
-            <MoneyField label="5 — Interest income" value={k1.boxes.b5_interest} onChange={(v) => setBox('b5_interest', v)} />
-            <MoneyField label="6a — Ordinary dividends" value={k1.boxes.b6a_ordinaryDiv} onChange={(v) => setBox('b6a_ordinaryDiv', v)} />
-            <MoneyField label="6b — Qualified dividends" value={k1.boxes.b6b_qualifiedDiv} onChange={(v) => setBox('b6b_qualifiedDiv', v)} />
-            <MoneyField label="8 — Short-term capital gain" value={k1.boxes.b8_shortTermGain} onChange={(v) => setBox('b8_shortTermGain', v)} />
-            <MoneyField label="9a — Long-term capital gain" value={k1.boxes.b9a_longTermGain} onChange={(v) => setBox('b9a_longTermGain', v)} />
-            <MoneyField label="13 — Deductions" value={k1.boxes.b13_deductions} onChange={(v) => setBox('b13_deductions', v)} />
-            <MoneyField label="14a — Self-employment earnings" value={k1.boxes.b14a_seEarnings} onChange={(v) => setBox('b14a_seEarnings', v)}
-              hint="Usually blank for a limited partner. If it has a figure, self-employment tax applies." />
-            <MoneyField label="19 — Distributions (cash)" value={k1.boxes.b19_distributions} onChange={(v) => setBox('b19_distributions', v)}
-              hint="Cash out. Not income — it reduces your basis." />
-            <MoneyField label="20Z — Qualified business income" value={k1.boxes.b20z_qbi} onChange={(v) => setBox('b20z_qbi', v)}
+            {boxes.map(([key, label]) => (
+              <MoneyField key={key} label={label} value={b[key]} onChange={(v) => setBox(key, v)}
+                hint={key === 'b14a_seEarnings' ? 'Usually blank for a limited partner. If it has a figure, self-employment tax applies.'
+                  : key === 'b19_distributions' ? 'Cash out. Not income — it reduces your basis.' : undefined} />
+            ))}
+            <MoneyField label={`${z} — Qualified business income`} value={b.b20z_qbi} onChange={(v) => setBox('b20z_qbi', v)}
               hint="Drives the 20% §199A deduction." />
-            <MoneyField label="20Z — W-2 wages" value={k1.boxes.b20z_w2Wages} onChange={(v) => setBox('b20z_w2Wages', v)}
+            <MoneyField label={`${z} — W-2 wages`} value={b.b20z_w2Wages} onChange={(v) => setBox('b20z_w2Wages', v)}
               hint="Caps the §199A deduction once your taxable income passes the threshold." />
-            <MoneyField label="20Z — UBIA of qualified property" value={k1.boxes.b20z_ubia} onChange={(v) => setBox('b20z_ubia', v)} />
+            <MoneyField label={`${z} — UBIA of qualified property`} value={b.b20z_ubia} onChange={(v) => setBox('b20z_ubia', v)} />
             <MoneyField label="Your outside basis, start of year" value={k1.basisStart} onChange={(v) => onChange({ ...k1, basisStart: v })}
               hint="Limits deductible losses (§704(d)); distributions beyond it are taxable gain (§731)." />
             <MoneyField label="Suspended passive loss carried in" value={k1.suspendedLossCarryforward} onChange={(v) => onChange({ ...k1, suspendedLossCarryforward: v })} />
@@ -777,7 +779,7 @@ function TaxBreakpointsTable({ projections, personalInfo, fixedAge = null, forPr
 // The PDF is read in this browser by the copy of pdf.js in vendor/, fetched only
 // when a stub is opened. The file is never uploaded, and it is not kept: only
 // the figures the reader accepts below are saved, with the rest of the plan.
-const readPaystubPdf = async (file) => {
+const readPdfText = async (file) => {
   const at = (f) => new URL(`vendor/${f}`, document.baseURI).href;
   const pdfjs = await import(at('pdf.min.mjs'));
   pdfjs.GlobalWorkerOptions.workerSrc = at('pdf.worker.min.mjs');
@@ -788,7 +790,11 @@ const readPaystubPdf = async (file) => {
       const page = await doc.getPage(n);
       const top = page.view[3];
       const { items } = await page.getTextContent();
-      pages.push(items.filter(i => i.str).map(i => ({ str: i.str, x: i.transform[4], y: top - i.transform[5], w: i.width })));
+      // A fillable form keeps what was typed into it apart from the printed text.
+      const typed = (await page.getAnnotations()).filter(a => typeof a.fieldValue === 'string' && a.fieldValue.trim() && a.rect)
+        .map(a => ({ str: a.fieldValue.trim(), x: a.rect[0] + 2, // Typing starts at the top of a tall box and sits on the floor of a short one.
+          y: a.rect[3] - a.rect[1] > 24 ? top - a.rect[3] + 10 : top - a.rect[1] - 3, w: Math.min(a.rect[2] - a.rect[0] - 4, a.fieldValue.trim().length * 5) }));
+      pages.push([...items.filter(i => i.str).map(i => ({ str: i.str, x: i.transform[4], y: top - i.transform[5], w: i.width })), ...typed]);
     }
     return pages;
   } finally { task.destroy(); }
@@ -920,6 +926,205 @@ function PaystubReview({ stub, setStub, payroll, taxYear, hasSpouse, age, onUse,
   );
 }
 
+// ── YEAR-END TAX FORMS ───────────────────────────────────────────────────────
+const RETIREMENT_KINDS = [{ value: 'ira', label: 'IRA' }, { value: 'plan', label: '401(k), 403(b) or 457' }, { value: 'pension', label: 'Pension' }];
+const FORM_INPUT = 'w-full bg-slate-900/70 border border-slate-600/50 rounded px-2 py-1.5 text-sm text-slate-100';
+const formFields = (type) => [...TAX_FORMS[type].fields.filter(([key]) => key),
+  ...(/^k1/.test(type) ? [['b20z_qbi', 'Section 199A — business income'], ['b20z_w2Wages', 'Section 199A — W-2 wages'], ['b20z_ubia', 'Section 199A — UBIA of property']] : [])];
+const newTaxForm = (type) => ({ id: Date.now() + Math.random(), type, issuer: '', boxes: {}, ...(type === '1099r' ? { kind: 'ira' } : {}) });
+const sameName = (a, b) => { const c = (t) => (t || '').toLowerCase().replace(/[^a-z0-9]/g, ''); return !!c(a) && (c(a).startsWith(c(b)) || c(b).startsWith(c(a))) && !!c(b); };
+
+// One form as read, for its owner to check. It becomes part of the return only
+// when they say so.
+function TaxFormReview({ doc, setDoc, cy, hasSpouse, onUse, onCancel, more }) {
+  const isK1 = /^k1/.test(doc.type), isW2 = doc.type === 'w2';
+  const candidates = isK1 ? (cy.k1s || []).map(k => ({ id: k.id, label: k.label, name: k.label || 'K-1 with no name' }))
+    : isW2 ? (cy.payroll || []).map((p, i) => ({ id: p.id, label: p.employerLabel, name: p.employerLabel || `Employer ${i + 1}` })) : [];
+  const [target, setTarget] = React.useState(() => {
+    const hit = candidates.find(c => sameName(c.label, doc.issuer)) || (isK1 ? candidates.find(c => !c.label) : null);
+    return hit ? String(hit.id) : 'none';
+  });
+  const payroll = isW2 ? (cy.payroll || []).find(p => String(p.id) === target) : null;
+  const [owner, setOwner] = React.useState(hasSpouse && (cy.w2s || []).some(w => (w.owner || 'me') === 'me') ? 'spouse' : 'me');
+  const whose = payroll ? payroll.owner || 'me' : owner;
+  const wrongYear = doc.year && doc.year !== cy.taxYear;
+  const check = taxFormCheck(doc.type, doc.boxes);
+  const gifts = (doc.notes || []).filter(n => n.kind === 'charity').reduce((s, n) => s + n.amount, 0);
+  const missed = isW2 && candidates.length > 0 && target === 'none';
+  return (
+    <div className="border border-amber-500/40 bg-amber-500/5 rounded-lg p-4 mb-3" aria-label="Check your tax form">
+      <h5 className="text-sm font-semibold text-slate-100">Check this {TAX_FORMS[doc.type].title} against the paper{more > 0 ? ` (${more} more after this)` : ''}</h5>
+      <p className="text-xs text-slate-400 mt-1 mb-3">Correct anything that was read wrongly, and fill in anything left at zero. Nothing changes until you use it.</p>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+        <div>
+          <label className="block text-[11px] text-slate-400 mb-1">{isW2 ? 'Employer' : isK1 ? 'Business' : 'From'}</label>
+          <input type="text" aria-label="Form issuer" value={doc.issuer || ''} className={FORM_INPUT} onChange={(e) => setDoc({ ...doc, issuer: e.target.value })} />
+        </div>
+        {candidates.length > 0 && (
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">{isW2 ? 'Replaces the paychecks from' : 'Put it in'}</label>
+            <GridSelect value={target} className={FORM_INPUT} onChange={(e) => setTarget(e.target.value)}
+              options={[...candidates.map(c => ({ value: String(c.id), label: c.name })), { value: 'none', label: isW2 ? 'None: a separate job' : 'A new K-1' }]} />
+          </div>
+        )}
+        {hasSpouse && isW2 && !payroll && (
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">Whose</label>
+            <GridSelect value={owner} className={FORM_INPUT} onChange={(e) => setOwner(e.target.value)}
+              options={[{ value: 'me', label: 'Me' }, { value: 'spouse', label: 'Spouse' }]} />
+          </div>
+        )}
+        {doc.type === '1099r' && (
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">Paid from</label>
+            <GridSelect value={doc.kind} className={FORM_INPUT} onChange={(e) => setDoc({ ...doc, kind: e.target.value })} options={RETIREMENT_KINDS} />
+          </div>
+        )}
+      </div>
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-3">
+        {formFields(doc.type).map(([key, label]) => (
+          <div key={key}>
+            <MoneyField label={label} value={doc.boxes[key]} onChange={(v) => setDoc({ ...doc, boxes: { ...doc.boxes, [key]: v } })} />
+            {(doc.unsure || []).includes(key) && <p className="text-[11px] text-amber-300 mt-0.5">More than one figure was found. Check it.</p>}
+          </div>
+        ))}
+      </div>
+      <div className="space-y-1.5 text-xs mb-3">
+        {check && (check.agrees
+          ? <p className="text-emerald-300">The Social Security and Medicare tax match the wages, so those boxes were read correctly.</p>
+          : <p className="text-amber-300">The Social Security or Medicare tax does not match the wages. Check boxes 3 to 6.</p>)}
+        {gifts > 0 && <p className="text-amber-300">Box {doc.type === 'k1s' ? '12' : '13'} includes {formatCurrency(gifts)} of charitable gifts, left out here. Add it to Charitable (cash) under Everything else.</p>}
+        {missed && <p className="text-amber-300">If this W-2 is from an employer above, choose it so its pay is not counted twice.</p>}
+        {wrongYear && <p className="text-red-300">This form looks like it is for {doc.year}, and this page is showing {cy.taxYear}. Switch years at the top first, or go on if the year was misread.</p>}
+      </div>
+      <div className="flex gap-2">
+        <button onClick={() => onUse(doc, target === 'none' ? null : candidates.find(c => String(c.id) === target).id, whose)}
+          className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs rounded">Use this form</button>
+        <button onClick={onCancel} className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs rounded">Skip</button>
+      </div>
+    </div>
+  );
+}
+
+function TaxFormRow({ form, type, payrollName, hasSpouse, onChange, onDelete }) {
+  const [open, setOpen] = React.useState(!Object.values(form.boxes || {}).some(v => v));
+  const fields = formFields(type), b = form.boxes || {};
+  const shown = fields.filter(([k]) => b[k]).slice(0, 4);
+  return (
+    <div className="bg-slate-800/40 border border-slate-700/50 rounded-lg p-3 mb-2">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+        <span className="text-sm font-medium text-slate-100">{TAX_FORMS[type].title}{form.issuer ? ` · ${form.issuer}` : ''}</span>
+        {payrollName && <span className="text-emerald-300">replaces the {payrollName} paychecks</span>}
+        {!open && shown.map(([k, label]) => <span key={k} className="text-slate-400">{label.replace(/^.* — /, '')} <span className="text-slate-200">{formatCurrency(b[k])}</span></span>)}
+        <span className="ml-auto flex gap-2">
+          <button onClick={() => setOpen(!open)} className="px-2 py-1 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded">{open ? 'Done' : 'Edit'}</button>
+          <button onClick={onDelete} title="Remove this form" className="px-2 py-1 text-red-400 hover:text-red-300">✕</button>
+        </span>
+      </div>
+      {open && (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mt-3">
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">From</label>
+            <input type="text" value={form.issuer || ''} className={FORM_INPUT} onChange={(e) => onChange({ ...form, issuer: e.target.value })} />
+          </div>
+          {type === 'w2' && hasSpouse && (
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">Whose</label>
+              <GridSelect value={form.owner || 'me'} className={FORM_INPUT} onChange={(e) => onChange({ ...form, owner: e.target.value })}
+                options={[{ value: 'me', label: 'Me' }, { value: 'spouse', label: 'Spouse' }]} />
+            </div>
+          )}
+          {type === '1099r' && (
+            <div>
+              <label className="block text-[11px] text-slate-400 mb-1">Paid from</label>
+              <GridSelect value={form.kind} className={FORM_INPUT} onChange={(e) => onChange({ ...form, kind: e.target.value })} options={RETIREMENT_KINDS} />
+            </div>
+          )}
+          {fields.map(([k, label]) => <MoneyField key={k} label={label} value={b[k]} onChange={(v) => onChange({ ...form, boxes: { ...b, [k]: v } })} />)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// The printed line numbers move from year to year; the return is keyed by what
+// each line means.
+const formLineNumber = (k, taxYear) => ({ '1a': '1z', '7': '7a', '11': '11a', '12': '12e', '25': '25d',
+  '13': taxYear <= 2025 ? '13a' : '13b', S1A: taxYear <= 2025 ? '13b' : '13a' }[k] || k);
+
+// Side by side with the return that was really filed. The first line that
+// differs is the one to look at: everything under it follows from it.
+const FILED_LINES = ['1a', '2b', '3b', '4b', '5b', '6b', '7', '8', '10', '11', '12', '13', 'S1A', '15', '16', '17', '19', '20', '23', '24', '25', '26', '31', '33'];
+const FILED_HINTS = {
+  '1a': 'A W-2 is missing, entered twice, or box 1 was misread.', '2b': 'Check 1099-INTs, and box 5 of each K-1.', '3b': 'Check 1099-DIVs, and box 6a of each K-1.',
+  '7': 'Check 1099-B totals, capital gain distributions, K-1 boxes 8 to 10, and any loss carried in.',
+  '8': 'Usually the K-1s: check boxes 1 to 4, 11, 12 and 13, whether each one is passive, and losses carried in. A taxable state refund also lands here.',
+  '10': 'Check HSA, IRA and student loan deductions.', '12': 'Compare Schedule A: state tax paid, property tax, mortgage interest and gifts.',
+  '13': 'Check the section 199A figures on each K-1, and box 5 of each 1099-DIV.', S1A: 'Check overtime, tips, car loan interest and the senior deduction.',
+  '16': 'A few dollars is the IRS tax table, which rounds. More than that points to qualified dividends or long-term gains.',
+  '17': 'The filed return’s alternative minimum tax used Form 6251.', '19': 'Check children and other dependents.', '20': 'Check foreign tax and any credit this page does not work out, such as energy or education.',
+  '23': 'Check self-employment tax, the 3.8% investment income tax and the extra Medicare tax.', '25': 'Check box 2 of each W-2, box 4 of each 1099, and extra Medicare withheld.',
+  '26': 'Check the four payments, and last year’s refund if it was applied to this year.',
+};
+function FiledComparison({ cy, r, stateName, onChange }) {
+  const filed = cy.filedReturn || {};
+  const [open, setOpen] = React.useState(Object.keys(filed).length > 0);
+  const near = (k) => (k === '16' || k === '24' || k === '33' ? 15 : 2);
+  const state = r.state.form ? [['s10', 'Alabama 10', 'Alabama adjusted gross income', r.state.form.lines['10'].amount],
+    ['s12', 'Alabama 12', 'Federal tax deduction', r.state.form.lines['12'].amount], ['s17', 'Alabama 17', 'Alabama tax', r.state.form.lines['17'].amount]]
+    : r.state.tax > 0 ? [['s17', stateName, 'State tax', r.state.tax]] : [];
+  const rows = [...FILED_LINES.filter(k => r.lines[k] && (r.lines[k].amount || filed[k] || ['11', '15', '24'].includes(k)))
+    .map(k => [k, formLineNumber(k, cy.taxYear), r.lines[k].label, r.lines[k].amount]), ...state];
+  const off = rows.filter(([k, , , here]) => Number.isFinite(filed[k]) && Math.abs(filed[k] - here) > near(k));
+  const entered = rows.filter(([k]) => Number.isFinite(filed[k])).length;
+  return (
+    <div className={cardStyle}>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h4 className="text-lg font-semibold text-slate-100">Compare with your filed return</h4>
+          <p className="text-sm text-slate-400 mt-1">Type in lines from the Form 1040 you filed, or from FreeTaxUSA before you file, to see where this page differs.</p>
+        </div>
+        <button onClick={() => setOpen(!open)} className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs rounded shrink-0">{open ? 'Hide' : 'Compare'}</button>
+      </div>
+      {open && (
+        <div className="mt-4" aria-label="Filed return comparison">
+          {entered > 0 && (
+            <p className={`text-sm mb-3 px-3 py-2 rounded ${off.length ? 'bg-amber-900/25 text-amber-300' : 'bg-emerald-900/25 text-emerald-300'}`}>
+              {off.length === 0 ? `All ${entered} line${entered === 1 ? '' : 's'} you entered match${entered === 1 ? 'es' : ''}.`
+                : <><strong>Start with line {off[0][1]}, {off[0][2]}.</strong> {FILED_HINTS[off[0][0]] || 'It follows from the lines above it.'}{' '}
+                  Lines under it often fix themselves once it is right.</>}
+            </p>
+          )}
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead><tr className="text-left text-xs text-slate-400 border-b border-slate-700">
+                <th className="py-1.5 pr-3 font-medium">Line</th><th className="py-1.5 pr-3 font-medium" /><th className="py-1.5 px-2 font-medium text-right">This page</th>
+                <th className="py-1.5 px-2 font-medium">Filed</th><th className="py-1.5 pl-2 font-medium text-right">Difference</th></tr></thead>
+              <tbody>
+                {rows.map(([k, no, label, here]) => {
+                  const has = Number.isFinite(filed[k]), diff = has ? here - filed[k] : 0, bad = has && Math.abs(diff) > near(k);
+                  return (
+                    <tr key={k} className="border-b border-slate-800/70">
+                      <td className="py-1.5 pr-3 font-mono text-xs text-slate-500 whitespace-nowrap">{no}</td>
+                      <td className="py-1.5 pr-3 text-slate-300">{label}</td>
+                      <td className="py-1.5 px-2 text-right tabular-nums text-slate-100">{formatCurrency(here)}</td>
+                      <td className="py-1.5 px-2 w-36">
+                        <CurrencyCell value={has ? filed[k] : null} aria-label={`Filed line ${no}`} onValueChange={(v) => onChange({ [k]: v })} className={FORM_INPUT} />
+                      </td>
+                      <td className={`py-1.5 pl-2 text-right tabular-nums ${bad ? 'text-amber-300' : 'text-emerald-300'}`}>
+                        {!has ? '' : bad ? `${diff > 0 ? '+' : '−'}${formatCurrency(Math.abs(diff))}` : 'matches'}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // Estimated payments, federal and state, by due date. The totals flow into line
 // 26, the safe harbor and the state balance.
 function EstimatedPayments({ cy, r, stateName, onChange, needsPriorYear, withholdingLeft }) {
@@ -989,7 +1194,7 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
     if (!file) return;
     setStub(null); setStubStatus('Reading your paystub…');
     try {
-      const pages = await readPaystubPdf(file);
+      const pages = await readPdfText(file);
       const read = parsePaystub(pages);
       if (!pages.some(q => q.length)) setStubStatus('That PDF is a picture with no text in it, so it cannot be read. Download the original from your payroll site, or add the employer and type the figures in.');
       else if (!read.ok) setStubStatus('No year-to-date gross pay was found in that file. Add the employer and type the figures in instead.');
@@ -1001,7 +1206,35 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
     }
   };
 
+  const [docs, setDocs] = React.useState([]);
+  const [docStatus, setDocStatus] = React.useState('');
+  const openTaxForms = async (e) => {
+    const files = [...(e.target.files || [])];
+    e.target.value = '';
+    if (!files.length) return;
+    setDocStatus(`Reading ${files.length === 1 ? 'your form' : `${files.length} files`}…`);
+    const read = [], failed = [];
+    for (const file of files) {
+      try { const { docs: found } = parseTaxDocument(await readPdfText(file)); if (found.length) read.push(...found); else failed.push(file.name); }
+      catch (err) { failed.push(file.name); }
+    }
+    setDocs(list => [...list, ...read.map(d => ({ ...d, key: Math.random() }))]);
+    setDocStatus(failed.length ? `Nothing could be read from ${failed.join(', ')}. It may be a scan, have a password, or be a form this page does not know. Use “Add a form” and type it in.` : '');
+  };
+
   const cy = currentYearData || DEFAULT_CURRENT_YEAR;
+  const useForm = (doc, target, owner) => {
+    const boxes = Object.fromEntries(Object.entries(doc.boxes).filter(([, v]) => v));
+    if (doc.type === 'w2') {
+      set({ w2s: [...(cy.w2s || []).filter(w => !target || w.payrollId !== target), { id: Date.now() + Math.random(), owner, issuer: doc.issuer, payrollId: target, boxes }] });
+    } else if (/^k1/.test(doc.type)) {
+      const base = (cy.k1s || []).find(k => k.id === target);
+      const next = { ...(base || newK1Row()), entityType: doc.type === 'k1s' ? 'scorp' : 'partnership' };
+      next.label = next.label || doc.issuer; next.boxes = { ...newK1Row().boxes, isSSTB: !!(base && base.boxes && base.boxes.isSSTB), ...boxes };
+      set({ k1s: base ? cy.k1s.map(k => (k.id === target ? next : k)) : [...(cy.k1s || []), next] });
+    } else set({ forms: [...(cy.forms || []), { id: Date.now() + Math.random(), type: doc.type, issuer: doc.issuer, boxes, ...(doc.kind ? { kind: doc.kind } : {}) }] });
+    setDocs(list => list.slice(1));
+  };
   const hasSpouse = personalInfo.filingStatus === 'married_joint';
   const set = (patch) => setCurrentYearData({ ...cy, ...patch });
   const setIn = (key, patch) => set({ [key]: { ...(cy[key] || {}), ...patch } });
@@ -1041,9 +1274,13 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
   // From December, so next year's estimate can start while this one is closing.
   const canStartNext = cy.taxYear === years[years.length - 1]
     && (calendarYear > cy.taxYear || (calendarYear === cy.taxYear && new Date().getMonth() === 11));
+  const pastYear = calendarYear - 1;
+  const canAddPast = pastYear >= FIRST_RETURN_YEAR && !years.includes(pastYear);
+  const finished = cy.taxYear < calendarYear;
+  const clearReviews = () => { setStub(null); setDocs([]); setDocStatus(''); };
   const startNext = () => {
     snapshotNow && snapshotNow(`before starting ${nextYear}`);
-    setStub(null);
+    clearReviews();
     setCurrentYearData(startNextTaxYear(cy, personalInfo));
   };
 
@@ -1056,12 +1293,15 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
   const formGroups = [
     { title: 'Income', lines: ['1a', '2a', '2b', '3a', '3b', '4b', '5b', '6a', '6b', '7', '8', '9'] },
     { title: 'Adjusted gross income', lines: ['10', '11'] },
-    { title: 'Deductions', lines: ['12', '13', '14', '15'] },
-    { title: 'Tax', lines: ['16', '23', '24'] },
-    { title: 'Payments', lines: ['25', '26', '33'] },
+    { title: 'Deductions', lines: ['12', ...(cy.taxYear <= 2025 ? ['13', 'S1A'] : ['S1A', '13']), '14', '15'] },
+    { title: 'Tax', lines: ['16', '17', '19', '20', '22', '23', '24'] },
+    { title: 'Payments', lines: ['25', '26', '31', '33'] },
     { title: 'Result', lines: ['34', '37'] },
   ];
   const memoLines = new Set(['2a', '3a', '6a']);
+  // Lines most returns do not have appear only when this one does.
+  const extra = L('17') || L('19') || L('20');
+  const quiet = (k) => (['17', '19', '20', '31', 'S1A'].includes(k) && !L(k)) || (k === '22' && !extra);
   const keyLines = new Set(['11', '15', '24', '34', '37']);
 
   const totalRemainingPeriods = payrollProjections.reduce((s, p) => s + p.projected.periodsRemaining, 0);
@@ -1078,9 +1318,9 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
           <div>
             <h3 className="text-xl font-semibold text-slate-100">Current Year ({cy.taxYear})</h3>
             <p className="text-sm text-slate-400 mt-1">
-              Everything else here plans decades out. This plans the months you have left —
-              what you have already earned, deferred and withheld, and what that makes the
-              December decisions worth.
+              {finished
+                ? `${cy.taxYear} is over. Enter its forms here, then set the result beside the return you filed or are about to file.`
+                : 'Everything else here plans decades out. This plans the months you have left — what you have already earned, deferred and withheld, and what that makes the December decisions worth.'}
             </p>
             <p className="text-xs text-slate-500 mt-2">
               Everything here saves by itself in this browser as you enter it, so there is no Save button.{' '}
@@ -1106,13 +1346,13 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
         </div>
       </div>
 
-      {(years.length > 1 || canStartNext) && (
+      {(years.length > 1 || canStartNext || canAddPast) && (
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-lg bg-slate-800/60 border border-slate-700">
           {years.length > 1 && (
             <div className="flex items-center gap-1" role="group" aria-label="Tax year">
               {years.map(y => (
                 <button key={y} aria-pressed={y === cy.taxYear}
-                  onClick={() => { setStub(null); setCurrentYearData(switchTaxYear(cy, y, personalInfo)); }}
+                  onClick={() => { clearReviews(); setCurrentYearData(switchTaxYear(cy, y, personalInfo)); }}
                   className={`px-3 py-1.5 rounded text-sm ${y === cy.taxYear ? 'bg-amber-500/20 text-amber-200 border border-amber-500/50' : 'bg-slate-700 text-slate-300 hover:bg-slate-600'}`}>
                   {y}</button>
               ))}
@@ -1132,9 +1372,14 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
             </>
           ) : (
             <p className="flex-1 min-w-[240px] text-xs text-slate-500">
-              {years.includes(calendarYear) && calendarYear !== cy.taxYear
+              {years.length === 1 ? '' : years.includes(calendarYear) && calendarYear !== cy.taxYear
                 ? `Your long-range plan uses ${calendarYear}, not the year shown here.` : 'Each year keeps its own figures.'}
             </p>
+          )}
+          {canAddPast && (
+            <button onClick={() => { clearReviews(); setCurrentYearData(addPastTaxYear(cy, pastYear)); }}
+              title={`Enter ${pastYear} and compare it with the return you filed`}
+              className="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 text-slate-200 text-sm rounded shrink-0">Add {pastYear}</button>
           )}
         </div>
       )}
@@ -1146,8 +1391,9 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
           a long page means the tab quietly does nothing for them. Shown here
           only when there is real data behind it, so an empty tab stays quiet. */}
       {(() => {
-        const hasData = (cy.payroll || []).length > 0 || (cy.k1s || []).length > 0
+        const hasData = (cy.payroll || []).length > 0 || (cy.w2s || []).length > 0 || (cy.k1s || []).length > 0
           || Object.values(cy.otherIncome || {}).some(v => Number(v) > 0);
+        if (finished) return null;
         if (!hasData || personalInfo.useDetailedCurrentYear) return null;
         return (
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-lg
@@ -1213,6 +1459,49 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
         </div>
       </HideableBlock>
 
+      <HideableBlock tab="currentyear" id="taxForms" level={detailLevel}
+                     vis={sectionVisibility} setVis={setSectionVisibility}>
+        {/* ── Year-end forms ─────────────────────────────────────────────── */}
+        <div className={cardStyle}>
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <h4 className="text-lg font-semibold text-slate-100">Tax forms for {cy.taxYear}</h4>
+            <div className="flex gap-2">
+              <label className="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs rounded cursor-pointer focus-within:ring-2 focus-within:ring-amber-500/60">
+                Upload forms (PDF)
+                <input type="file" multiple accept="application/pdf,.pdf" onChange={openTaxForms} className="sr-only" aria-label="Upload tax forms" />
+              </label>
+              <GridSelect value="" aria-label="Add a form" className="px-2 py-1.5 bg-slate-700 text-slate-200 text-xs rounded"
+                onChange={(e) => { const t = e.target.value; if (!t) return;
+                  if (t === 'w2') set({ w2s: [...(cy.w2s || []), { id: Date.now() + Math.random(), owner: 'me', issuer: '', payrollId: null, boxes: {} }] });
+                  else set({ forms: [...(cy.forms || []), newTaxForm(t)] }); }}
+                options={[{ value: '', label: 'Add a form…' }, ...Object.keys(TAX_FORMS).filter(t => !/^k1/.test(t)).map(t => ({ value: t, label: TAX_FORMS[t].title }))]} />
+            </div>
+          </div>
+          {docStatus && <p role="status" className="text-sm text-amber-300 mb-3">{docStatus}</p>}
+          {docs[0] && (
+            <TaxFormReview key={docs[0].key} doc={docs[0]} setDoc={(d) => setDocs(list => [d, ...list.slice(1)])} cy={cy} hasSpouse={hasSpouse}
+              more={docs.length - 1} onUse={useForm} onCancel={() => setDocs(list => list.slice(1))} />
+          )}
+          {!(cy.w2s || []).length && !(cy.forms || []).length && !docs.length && (
+            <p className="text-sm text-slate-500">
+              When they arrive, upload W-2s, K-1s, 1099s and 1098s. A W-2 replaces the estimate from that employer&rsquo;s paychecks. The PDFs are
+              read here in your browser and are not sent anywhere or kept, and Social Security numbers are never saved.
+            </p>
+          )}
+          {(cy.w2s || []).map(w => {
+            const at = (cy.payroll || []).findIndex(p => p.id === w.payrollId);
+            return <TaxFormRow key={w.id} form={w} type="w2" hasSpouse={hasSpouse}
+              payrollName={at >= 0 ? cy.payroll[at].employerLabel || `employer ${at + 1}` : ''}
+              onChange={(n) => set({ w2s: cy.w2s.map(x => (x.id === w.id ? n : x)) })} onDelete={() => set({ w2s: cy.w2s.filter(x => x.id !== w.id) })} />;
+          })}
+          {(cy.forms || []).map(f => (
+            <TaxFormRow key={f.id} form={f} type={f.type} hasSpouse={hasSpouse}
+              onChange={(n) => set({ forms: cy.forms.map(x => (x.id === f.id ? n : x)) })} onDelete={() => set({ forms: cy.forms.filter(x => x.id !== f.id) })} />
+          ))}
+          {(cy.forms || []).length > 0 && <p className="text-[11px] text-slate-500 mt-2">These add to the amounts under Everything else, so take out any estimate you typed there for the same income.</p>}
+        </div>
+      </HideableBlock>
+
       <HideableBlock tab="currentyear" id="k1s" level={detailLevel}
                      vis={sectionVisibility} setVis={setSectionVisibility}>
         {/* ── K-1s ───────────────────────────────────────────────────────── */}
@@ -1237,7 +1526,7 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
           ))}
           {(cy.k1s || []).length > 0 && (
             <div className="text-xs text-slate-300" aria-label="QBI deduction">
-              QBI deduction this year (line 13): <strong className="text-slate-100">{formatCurrency(r.qbi.deduction)}</strong>
+              QBI deduction this year (line {formLineNumber('13', cy.taxYear)}): <strong className="text-slate-100">{formatCurrency(r.qbi.deduction)}</strong>
               {r.qbi.limitPhase > 0 && r.k1s.some(k => k.routed.qbi > 0 && !k.routed.qbiW2Wages && !k.routed.qbiUbia) && (
                 <p className="text-amber-300 mt-1">
                   Your taxable income is above the level where the deduction depends on each business&rsquo;s W-2 wages and
@@ -1257,7 +1546,7 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
           <EstimatedPayments cy={cy} r={r} stateName={personalInfo.state || 'State'}
             needsPriorYear={r.safeHarbor.priorYearTest === null} withholdingLeft={totalRemainingPeriods > 0}
             onChange={(patch) => setIn('estimatedPayments', patch)} />
-          <p className="text-[11px] text-slate-500 mb-2">Investment income outside a K-1.</p>
+          <p className="text-[11px] text-slate-500 mb-2">Investment income that is not on a K-1 or on a form above.</p>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-4">
             <MoneyField label="Taxable interest" value={cy.otherIncome.taxableInterest} onChange={(v) => setIn('otherIncome', { taxableInterest: v })} />
             <MoneyField label="Tax-exempt interest" value={cy.otherIncome.taxExemptInterest} onChange={(v) => setIn('otherIncome', { taxExemptInterest: v })} />
@@ -1282,6 +1571,26 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
             <MoneyField label="Direct HSA (not payroll)" value={cy.adjustments.hsaDirectContribution} onChange={(v) => setIn('adjustments', { hsaDirectContribution: v })}
               hint="Only contributions you made outside payroll. A payroll HSA already came out of Box 1." />
             <MoneyField label="Deductible IRA" value={cy.adjustments.deductibleIRA} onChange={(v) => setIn('adjustments', { deductibleIRA: v })} />
+            <MoneyField label="Other state tax paid" value={cy.deductions.stateTaxOther} onChange={(v) => setIn('deductions', { stateTaxOther: v })}
+              hint={`State tax you paid during ${cy.taxYear} that is not withheld or one of the first three payments above: what you owed with last year's return, or a fourth payment made by December 31.`} />
+            <MoneyField label="Charitable (property)" value={cy.deductions.charitableNonCash} onChange={(v) => setIn('deductions', { charitableNonCash: v })} />
+          </div>
+          <p className="text-[11px] text-slate-500 mb-2">Newer deductions and credits.</p>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2 mb-4">
+            <MoneyField label="Overtime premium" value={cy.deductions.overtime} onChange={(v) => setIn('deductions', { overtime: v })}
+              hint="Only the extra half in time-and-a-half, not the whole overtime check." />
+            <MoneyField label="Tips" value={cy.deductions.tips} onChange={(v) => setIn('deductions', { tips: v })} />
+            <MoneyField label="New car loan interest" value={cy.deductions.carLoanInterest} onChange={(v) => setIn('deductions', { carLoanInterest: v })}
+              hint="For a new car assembled in the United States, on a loan taken out after 2024." />
+            <MoneyField label="Foreign tax paid" value={(cy.credits || {}).foreignTax} onChange={(v) => setIn('credits', { foreignTax: v })} />
+            {[['childrenUnder17', 'Children under 17'], ['otherDependents', 'Other dependents']].map(([k, label]) => (
+              <div key={k}>
+                <label className="block text-[11px] text-slate-400 mb-1 leading-tight">{label}</label>
+                <input type="number" min="0" max="20" aria-label={label} value={(cy.credits || {})[k] || ''} placeholder="0" className={FORM_INPUT}
+                  onChange={(e) => setIn('credits', { [k]: Math.max(0, parseInt(e.target.value, 10) || 0) })} />
+              </div>
+            ))}
+            <MoneyField label="Other credits" value={(cy.credits || {}).other} onChange={(v) => setIn('credits', { other: v })} />
           </div>
 
           <button onClick={() => setShowPrior(!showPrior)}
@@ -1312,11 +1621,11 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
         {/* ── The return itself ──────────────────────────────────────────── */}
         <div className={cardStyle}>
           <div className="flex items-start justify-between gap-4 mb-1">
-            <h4 className="text-lg font-semibold text-slate-100">Projected Form 1040</h4>
+            <h4 className="text-lg font-semibold text-slate-100">{finished ? 'Form 1040' : 'Projected Form 1040'}</h4>
             <span className="text-xs text-slate-500">line numbers match the real form</span>
           </div>
           <p className="text-sm text-slate-400 mb-4">
-            Where this year lands if nothing changes. Every line carries its actual 1040 number so you can
+            {finished ? 'What your forms add up to.' : 'Where this year lands if nothing changes.'} Every line carries its actual 1040 number so you can
             set it beside a filed return, or your preparer&rsquo;s draft, and reconcile it line by line.
             Built from the paychecks, K-1s and other figures on this tab — not from the plan&rsquo;s
             projection, whose version of this year is the Tax Year Snapshot on Taxes &amp; Roth.
@@ -1333,16 +1642,16 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
                     </tr>
                     {group.lines.map(k => {
                       const line = r.lines[k];
-                      if (!line) return null;
+                      if (!line || quiet(k)) return null;
                       const memo = memoLines.has(k);
                       const key = keyLines.has(k);
                       return (
                         <tr key={k} className={`border-b border-slate-800/70 ${key ? 'bg-slate-800/40' : ''}`}>
-                          <td className="py-1.5 pr-3 text-slate-500 font-mono text-xs w-12 align-top">{k}</td>
+                          <td className="py-1.5 pr-3 text-slate-500 font-mono text-xs w-12 align-top">{formLineNumber(k, cy.taxYear)}</td>
                           <td className={`py-1.5 pr-4 ${memo ? 'text-slate-500' : key ? 'text-slate-100 font-medium' : 'text-slate-300'}`}>
                             {line.label}
                             {line.which && <span className="ml-2 text-xs text-amber-400">({line.which})</span>}
-                            {memo && <span className="ml-2 text-[10px] text-slate-500">memo — already inside the line above</span>}
+                            {memo && <span className="ml-2 text-[10px] text-slate-500">for information, not added in</span>}
                           </td>
                           <td className={`py-1.5 text-right tabular-nums whitespace-nowrap ${
                             memo ? 'text-slate-500' : key ? 'text-slate-100 font-semibold' : 'text-slate-300'}`}>
@@ -1365,7 +1674,7 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
                 <div className="flex justify-between"><span>State and local tax paid</span><span className="text-slate-200">{formatCurrency(r.schedules.A.saltPaid)}</span></div>
                 <div className="flex justify-between"><span>SALT cap this year</span><span className={r.schedules.A.saltCapBinding ? 'text-amber-300' : 'text-slate-200'}>{formatCurrency(r.schedules.A.saltCap)}</span></div>
                 <div className="flex justify-between"><span>Mortgage interest</span><span className="text-slate-200">{formatCurrency(r.schedules.A.mortgageInterest)}</span></div>
-                <div className="flex justify-between"><span>Charitable, less the 0.5% AGI floor</span><span className="text-slate-200">{formatCurrency(r.schedules.A.charitableDeductible)}</span></div>
+                <div className="flex justify-between"><span>{cy.taxYear >= 2026 ? 'Charitable, less the 0.5% AGI floor' : 'Charitable'}</span><span className="text-slate-200">{formatCurrency(r.schedules.A.charitableDeductible)}</span></div>
                 <div className="flex justify-between border-t border-slate-700 pt-1 mt-1">
                   <span className="text-slate-300">Itemized total</span><span className="text-slate-100 font-medium">{formatCurrency(r.schedules.A.allowedAfterCap)}</span></div>
                 <div className="flex justify-between"><span className="text-slate-300">Standard deduction</span><span className="text-slate-100 font-medium">{formatCurrency(r.schedules.A.standardAlternative)}</span></div>
@@ -1401,6 +1710,23 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
             </div>
           </div>
 
+          {r.state.form && (
+            <div className="bg-slate-800/40 rounded-lg p-3 mt-4" aria-label="Alabama Form 40">
+              <h5 className="text-sm font-semibold text-slate-200 mb-2">Alabama Form 40</h5>
+              <div className="text-xs text-slate-400 space-y-1">
+                {['5b', '6', '10', '11', '12', '13', '14', '16', '17'].map(k => [k, r.state.form.lines[k]]).filter(([, l]) => l.amount).map(([k, l]) => (
+                  <div key={k} className={`flex justify-between gap-3 ${['10', '16', '17'].includes(k) ? 'text-slate-200 font-medium' : ''}`}>
+                    <span><span className="font-mono text-slate-500 mr-2">{k}</span>{l.label}</span><span className="text-slate-100 tabular-nums">{formatCurrency(l.amount)}</span></div>
+                ))}
+                <div className="flex justify-between border-t border-slate-700 pt-1 mt-1"><span>Withheld and paid</span><span className="text-slate-100">{formatCurrency(r.state.withheld + r.state.estimated)}</span></div>
+                <div className="flex justify-between text-slate-200 font-medium"><span>{r.state.balance > 0 ? 'You owe Alabama' : 'Alabama refund'}</span><span>{formatCurrency(Math.abs(r.state.balance))}</span></div>
+                {r.state.form.which === 'itemized' && r.state.form.itemized.fica > 0 && (
+                  <p className="text-[11px] text-slate-500 pt-1">Alabama lets you itemize the Social Security and Medicare tax taken from your pay: {formatCurrency(r.state.form.itemized.fica)} here.</p>
+                )}
+              </div>
+            </div>
+          )}
+
           {r.diagnostics.length > 0 && (
             <div className="mt-4 space-y-1">
               {r.diagnostics.map((d, i) => (
@@ -1414,6 +1740,12 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
         </div>
       </HideableBlock>
 
+      <HideableBlock tab="currentyear" id="filed" level={detailLevel}
+                     vis={sectionVisibility} setVis={setSectionVisibility}>
+        <FiledComparison key={cy.taxYear} cy={cy} r={r} stateName={personalInfo.state || 'State'} onChange={(patch) => setIn('filedReturn', patch)} />
+      </HideableBlock>
+
+      {!finished && <>
       {/* Pinned to this year: on this tab the question is always "what can I
           still do before December 31", so a year selector would be noise. */}
       <TaxBreakpointsTable
@@ -1592,6 +1924,7 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
           )}
         </div>
       </HideableBlock>
+      </>}
 
       <HideableBlock tab="currentyear" id="feedPlan" level={detailLevel}
                      vis={sectionVisibility} setVis={setSectionVisibility}>

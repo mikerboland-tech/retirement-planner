@@ -76,6 +76,46 @@ const isRothAccount = (type) => ROTH_TYPES.includes(type);
 const isBrokerageAccount = (type) => BROKERAGE_TYPES.includes(type);
 const isHSAAccount = (type) => HSA_TYPES.includes(type);
 
+// 2025 brackets — IRS Rev. Proc. 2024-40 §2.01. For a return already filed.
+const FEDERAL_TAX_BRACKETS_2025 = {
+  single: [
+    { min: 0, max: 11925, rate: 0.10 },
+    { min: 11925, max: 48475, rate: 0.12 },
+    { min: 48475, max: 103350, rate: 0.22 },
+    { min: 103350, max: 197300, rate: 0.24 },
+    { min: 197300, max: 250525, rate: 0.32 },
+    { min: 250525, max: 626350, rate: 0.35 },
+    { min: 626350, max: Infinity, rate: 0.37 }
+  ],
+  married_joint: [
+    { min: 0, max: 23850, rate: 0.10 },
+    { min: 23850, max: 96950, rate: 0.12 },
+    { min: 96950, max: 206700, rate: 0.22 },
+    { min: 206700, max: 394600, rate: 0.24 },
+    { min: 394600, max: 501050, rate: 0.32 },
+    { min: 501050, max: 751600, rate: 0.35 },
+    { min: 751600, max: Infinity, rate: 0.37 }
+  ],
+  married_separate: [
+    { min: 0, max: 11925, rate: 0.10 },
+    { min: 11925, max: 48475, rate: 0.12 },
+    { min: 48475, max: 103350, rate: 0.22 },
+    { min: 103350, max: 197300, rate: 0.24 },
+    { min: 197300, max: 250525, rate: 0.32 },
+    { min: 250525, max: 375800, rate: 0.35 },
+    { min: 375800, max: Infinity, rate: 0.37 }
+  ],
+  head_of_household: [
+    { min: 0, max: 17000, rate: 0.10 },
+    { min: 17000, max: 64850, rate: 0.12 },
+    { min: 64850, max: 103350, rate: 0.22 },
+    { min: 103350, max: 197300, rate: 0.24 },
+    { min: 197300, max: 250500, rate: 0.32 },
+    { min: 250500, max: 626350, rate: 0.35 },
+    { min: 626350, max: Infinity, rate: 0.37 }
+  ]
+};
+
 const FEDERAL_TAX_BRACKETS_2026 = {
   single: [
     { min: 0, max: 12400, rate: 0.10 },
@@ -165,6 +205,9 @@ const RATE_TO_BRACKET_IDX = {
 };
 
 // 2026 Standard Deductions — Source: IRS Revenue Procedure 2025-32
+// 2025, as raised by the 2025 tax law — Rev. Proc. 2025-32 §3.
+const STANDARD_DEDUCTION_2025 = { single: 15750, married_joint: 31500, married_separate: 15750, head_of_household: 23625 };
+const ADDITIONAL_STD_DEDUCTION_65_2025 = { single: 2000, head_of_household: 2000, married_joint: 1600, married_separate: 1600 };
 const STANDARD_DEDUCTION_2026 = {
   single: 16100,
   married_joint: 32200,
@@ -4556,6 +4599,14 @@ const CAPITAL_GAINS_THRESHOLDS_2025 = {
   head_of_household: { zeroRate: 66200, fifteenRate: 579700 }
 };
 
+// 2025 — IRS Rev. Proc. 2024-40 §2.03. (The _2025 table above holds 2026.)
+const CAPITAL_GAINS_THRESHOLDS_FOR_2025 = {
+  single: { zeroRate: 48350, fifteenRate: 533400 },
+  married_joint: { zeroRate: 96700, fifteenRate: 600050 },
+  married_separate: { zeroRate: 48350, fifteenRate: 300000 },
+  head_of_household: { zeroRate: 64750, fifteenRate: 566700 }
+};
+
 // 2027 — IRS Rev. Proc. 2026-35 §3.03 (the top of the 0% and 15% rates).
 const CAPITAL_GAINS_THRESHOLDS_2027 = {
   single: { zeroRate: 51050, fifteenRate: 563200 },
@@ -4759,7 +4810,55 @@ const QBI_THRESHOLD_2026 = {
 const QBI_PHASEIN_RANGE_2026 = {
   single: 75000, married_joint: 150000, married_separate: 75000, head_of_household: 75000,
 };
+// 2025 — Rev. Proc. 2024-40 §2.27, with the range before the 2025 law widened it.
+const QBI_THRESHOLD_2025 = { single: 197300, married_joint: 394600, married_separate: 197300, head_of_household: 197300 };
+const QBI_PHASEIN_RANGE_2025 = { single: 50000, married_joint: 100000, married_separate: 50000, head_of_household: 50000 };
 const QBI_DEDUCTION_RATE = 0.20;
+
+// ── Alternative minimum tax (Form 6251) ──────────────────────────────────────
+// Rev. Proc. 2024-40 §2.11 and 2025-32 §4.10. It adds back the state and local
+// tax deduction, or the standard deduction, so the higher SALT cap brings it
+// closer than it was. Married separate has half the joint 28% breakpoint.
+const AMT_2025 = { exemption: { single: 88100, married_joint: 137000, married_separate: 68500, head_of_household: 88100 },
+  phaseout: { single: 626350, married_joint: 1252700, married_separate: 626350, head_of_household: 626350 }, phaseRate: 0.25, upper: 239100 };
+const AMT_2026 = { exemption: { single: 90100, married_joint: 140200, married_separate: 70100, head_of_household: 90100 },
+  phaseout: { single: 500000, married_joint: 1000000, married_separate: 500000, head_of_household: 500000 }, phaseRate: 0.50, upper: 244500 };
+const alternativeMinimumTax = ({ taxableIncome, addBack, preferential, preferentialTax, regularTax, filingStatus, taxYear, inflationRate = 0.03 }) => {
+  const t = taxYear <= 2025 ? AMT_2025 : AMT_2026;
+  const ix = taxYear > 2026 ? Math.pow(1 + indexGrowth('chained', inflationRate), taxYear - 2026) : 1;
+  const of = (m) => (m[filingStatus] ?? m.single) * ix;
+  const income = Math.max(0, taxableIncome) + Math.max(0, addBack);
+  const exemption = Math.max(0, of(t.exemption) - t.phaseRate * Math.max(0, income - of(t.phaseout)));
+  const base = Math.max(0, income - exemption);
+  const upper = t.upper * ix * (filingStatus === 'married_separate' ? 0.5 : 1);
+  const at = (x) => 0.26 * Math.min(x, upper) + 0.28 * Math.max(0, x - upper);
+  const gains = Math.min(preferential, base);
+  const tentative = Math.min(at(base), at(base - gains) + (preferential > 0 ? preferentialTax * gains / preferential : 0));
+  return Math.max(0, tentative - regularTax);
+};
+
+// ── Schedule 1-A (tax years 2025 to 2028) ────────────────────────────────────
+// Tips, overtime and car loan interest. The senior deduction is part of the same
+// schedule and comes from seniorDeduction(). Rounding of the phaseout steps is
+// the form's: down for tips and overtime, up for car loans.
+const scheduleOneA = ({ tips = 0, overtime = 0, carLoanInterest = 0 } = {}, magi, filingStatus, taxYear) => {
+  if (taxYear < 2025 || taxYear > 2028) return { tips: 0, overtime: 0, carLoanInterest: 0, total: 0 };
+  const joint = filingStatus === 'married_joint', separate = filingStatus === 'married_separate';
+  const over = Math.max(0, n_(magi) - (joint ? 300000 : 150000));
+  const work = (v, cap) => (separate ? 0 : Math.max(0, Math.min(n_(v), cap) - Math.floor(over / 1000) * 100));
+  const t = work(tips, 25000), o = work(overtime, joint ? 25000 : 12500), c = carLoanAllowed(carLoanInterest, magi, filingStatus);
+  return { tips: t, overtime: o, carLoanInterest: c, total: t + o + c };
+};
+const carLoanAllowed = (interest, income, filingStatus) => Math.max(0, Math.min(n_(interest), 10000)
+  - Math.ceil(Math.max(0, n_(income) - (filingStatus === 'married_joint' ? 200000 : 100000)) / 1000) * 200);
+
+// Child tax credit and the credit for other dependents: $2,200 and $500, less
+// $50 for each $1,000 of income over the threshold. Only the part that offsets
+// tax is counted here; the refundable part is not.
+const dependentCredit = (children, others, agi, filingStatus) => {
+  const over = Math.ceil(Math.max(0, agi - (filingStatus === 'married_joint' ? 400000 : 200000)) / 1000);
+  return Math.max(0, n_(children) * 2200 + n_(others) * 500 - over * 50);
+};
 // OBBBA §70105 minimum: $400 for a taxpayer with at least $1,000 of QBI from an
 // active trade or business in which they MATERIALLY PARTICIPATE. A purely passive
 // owner does not qualify for the floor, which matters for a K-1 holder who does
@@ -4795,13 +4894,13 @@ const QBI_MINIMUM_QBI_REQUIRED = 1000;
 const CHAINED_CPI_GAP = 0.0025;
 const REAL_WAGE_GROWTH = 0.011;
 const PUBLISHED_FIGURES = {
-  brackets:       { index: 'chained', years: { 2026: FEDERAL_TAX_BRACKETS_2026, 2027: FEDERAL_TAX_BRACKETS_2027 } },
-  stdDeduction:   { index: 'chained', years: { 2026: STANDARD_DEDUCTION_2026, 2027: STANDARD_DEDUCTION_2027 } },
-  age65Deduction: { index: 'chained', years: { 2026: ADDITIONAL_STD_DEDUCTION_65_2026, 2027: ADDITIONAL_STD_DEDUCTION_65_2027 } },
-  capitalGains:   { index: 'chained', years: { 2026: CAPITAL_GAINS_THRESHOLDS_2025, 2027: CAPITAL_GAINS_THRESHOLDS_2027 } },
+  brackets:       { index: 'chained', years: { 2025: FEDERAL_TAX_BRACKETS_2025, 2026: FEDERAL_TAX_BRACKETS_2026, 2027: FEDERAL_TAX_BRACKETS_2027 } },
+  stdDeduction:   { index: 'chained', years: { 2025: STANDARD_DEDUCTION_2025, 2026: STANDARD_DEDUCTION_2026, 2027: STANDARD_DEDUCTION_2027 } },
+  age65Deduction: { index: 'chained', years: { 2025: ADDITIONAL_STD_DEDUCTION_65_2025, 2026: ADDITIONAL_STD_DEDUCTION_65_2026, 2027: ADDITIONAL_STD_DEDUCTION_65_2027 } },
+  capitalGains:   { index: 'chained', years: { 2025: CAPITAL_GAINS_THRESHOLDS_FOR_2025, 2026: CAPITAL_GAINS_THRESHOLDS_2025, 2027: CAPITAL_GAINS_THRESHOLDS_2027 } },
   irmaa:          { index: 'cpi', years: { 2026: IRMAA_THRESHOLDS_2025, 2027: IRMAA_THRESHOLDS_2027 } },
   partB:          { index: 'cpi', years: { 2026: 202.90, 2027: 209.40 } },
-  wageBase:       { index: 'wages', years: { 2026: 184500, 2027: 192300 } },
+  wageBase:       { index: 'wages', years: { 2025: 176100, 2026: 184500, 2027: 192300 } },
   earningsTest:   { index: 'wages', years: { 2026: { under: 24480, fraYear: 65160 }, 2027: { under: 25560, fraYear: 67920 } } },
   qcd:            { index: 'cpi', years: { 2026: 111000, 2027: 114000 } },
   // A coverage year's credit is measured against the PRIOR year's guidelines.
@@ -4844,6 +4943,8 @@ const LATEST_PUBLISHED_TAX_YEAR = Math.max(...Object.keys(PUBLISHED_FIGURES.brac
 // checked against THIS year's contributions, so they are read for the
 // calendar year, not projected.
 const CONTRIBUTION_LIMITS_BY_YEAR = {
+  2025: { deferral: 23500, additions: 70000, catchUp50: 7500, catchUp60to63: 11250, ira: 7000, iraCatchUp: 1000,
+          hsaSelf: 4300, hsaFamily: 8550, hsaCatchUp55: 1000, rothCatchUpWages: Infinity },
   2026: { deferral: 24500, additions: 72000, catchUp50: 8000, catchUp60to63: 11250, ira: 7500, iraCatchUp: 1100,
           hsaSelf: 4400, hsaFamily: 8750, hsaCatchUp55: 1000, rothCatchUpWages: 150000 },
   2027: { deferral: 25500, additions: 75000, catchUp50: 8500, catchUp60to63: 11750, ira: 7500, iraCatchUp: 1100,
@@ -4957,13 +5058,18 @@ const routeK1 = (k1) => {
   const b = (k1 && k1.boxes) || {};
   return {
     // Schedule E Part II — trade or business and rental. Subject to §469.
-    scheduleE: n_(b.b1_ordinaryBusiness) + n_(b.b2_rental) - n_(b.b13_deductions),
+    scheduleE: n_(b.b1_ordinaryBusiness) + n_(b.b2_rental) + n_(b.b3_otherRental) + n_(b.b11_otherIncome)
+             - n_(b.b12_section179) - n_(b.b13_deductions) + Math.min(0, n_(b.b10_section1231)),
+    // Guaranteed payments and royalties are never passive.
+    nonPassive: n_(b.b4c_guaranteed) + n_(b.b7_royalties),
+    royalties: n_(b.b7_royalties),
     // Portfolio income — its own 1040 lines, never passive under §469(e)(1).
     interest: n_(b.b5_interest),
     ordinaryDividends: n_(b.b6a_ordinaryDiv),
     qualifiedDividends: n_(b.b6b_qualifiedDiv),
     shortTermGain: n_(b.b8_shortTermGain),
-    longTermGain: n_(b.b9a_longTermGain),
+    // A net §1231 gain is taxed as a long-term gain; a loss is ordinary, above.
+    longTermGain: n_(b.b9a_longTermGain) + Math.max(0, n_(b.b10_section1231)),
     // Schedule SE — blank for a limited partner, present for a general partner.
     seEarnings: n_(b.b14a_seEarnings),
     // Cash out. Not income; reduces basis and can trigger §731 gain.
@@ -4972,7 +5078,7 @@ const routeK1 = (k1) => {
     // Box 20 code Z when the K-1 has it. Until then, for a business its owner says
     // qualifies, the income in boxes 1 and 2 less box 13 is the usual measure.
     qbi: n_(b.b20z_qbi) || (k1 && k1.qbiQualifies
-      ? n_(b.b1_ordinaryBusiness) + n_(b.b2_rental) - n_(b.b13_deductions) : 0),
+      ? n_(b.b1_ordinaryBusiness) + n_(b.b2_rental) - n_(b.b12_section179) - n_(b.b13_deductions) : 0),
     qbiEstimated: !n_(b.b20z_qbi) && !!(k1 && k1.qbiQualifies),
     qbiW2Wages: n_(b.b20z_w2Wages),
     qbiUbia: n_(b.b20z_ubia),
@@ -5095,13 +5201,15 @@ const computeScheduleD = ({ shortTerm = 0, longTerm = 0,
 // `taxableIncomeBeforeQBI` is 1040 line 11 minus line 12 — the deduction is
 // computed on income that already reflects the standard or itemized deduction,
 // so it cannot be evaluated before line 12 is settled.
-const qbiDeduction = ({ businesses = [], taxableIncomeBeforeQBI = 0, netCapitalGain = 0,
+const qbiDeduction = ({ businesses = [], reitDividends = 0, taxableIncomeBeforeQBI = 0, netCapitalGain = 0,
                         filingStatus = 'married_joint', taxYear = BASE_TAX_YEAR,
                         yearsFromNow = 0, inflationRate = 0.03 } = {}) => {
   // Chained CPI, as the IRS indexes them (see PUBLISHED_FIGURES).
-  const qbiIndex = Math.pow(1 + indexGrowth('chained', inflationRate), yearsFromNow);
-  const threshold = (QBI_THRESHOLD_2026[filingStatus] ?? QBI_THRESHOLD_2026.married_joint) * qbiIndex;
-  const range = (QBI_PHASEIN_RANGE_2026[filingStatus] ?? QBI_PHASEIN_RANGE_2026.married_joint) * qbiIndex;
+  const old = taxYear <= 2025;
+  const qbiIndex = old ? 1 : Math.pow(1 + indexGrowth('chained', inflationRate), yearsFromNow);
+  const thresholds = old ? QBI_THRESHOLD_2025 : QBI_THRESHOLD_2026, ranges = old ? QBI_PHASEIN_RANGE_2025 : QBI_PHASEIN_RANGE_2026;
+  const threshold = (thresholds[filingStatus] ?? thresholds.married_joint) * qbiIndex;
+  const range = (ranges[filingStatus] ?? ranges.married_joint) * qbiIndex;
 
   const excess = Math.max(0, n_(taxableIncomeBeforeQBI) - threshold);
   // 0 below the threshold, 1 at or above the top of the range.
@@ -5163,6 +5271,9 @@ const qbiDeduction = ({ businesses = [], taxableIncomeBeforeQBI = 0, netCapitalG
     && anyMaterialParticipation
     && totalQBI >= QBI_MINIMUM_QBI_REQUIRED;
   if (floorApplies) total = Math.max(total, QBI_MINIMUM_DEDUCTION);
+  // REIT dividends (1099-DIV box 5) get 20% with no wage limit.
+  const reitPart = Math.max(0, n_(reitDividends)) * QBI_DEDUCTION_RATE;
+  total += reitPart;
 
   // Overall cap: 20% of taxable income excluding net capital gain.
   const overallCap = Math.max(0, (n_(taxableIncomeBeforeQBI) - Math.max(0, n_(netCapitalGain)))) * QBI_DEDUCTION_RATE;
@@ -5178,7 +5289,8 @@ const qbiDeduction = ({ businesses = [], taxableIncomeBeforeQBI = 0, netCapitalG
     positiveQBI, negativeQBI, lossOffsetShare: offsetShare,
     // §199A(c)(2): a net qualified business loss carries to next year.
     negativeQBICarryforward: Math.max(0, -totalQBI),
-    minimumApplied: floorApplies && total === QBI_MINIMUM_DEDUCTION,
+    reitPart,
+    minimumApplied: floorApplies && total - reitPart === QBI_MINIMUM_DEDUCTION,
     businesses: detail,
   };
 };
@@ -5300,6 +5412,51 @@ const computeScheduleSE = (seEarnings, w2SocialSecurityWages, yearsFromNow = 0, 
   };
 };
 
+// ── ALABAMA FORM 40 ──────────────────────────────────────────────────────────
+// The return itself, line for line, from the 2025 Form 40 and its booklet. It
+// differs from the federal return in ways that matter: Social Security, employer
+// pensions and US bond interest are not taxed; Social Security and Medicare tax
+// withheld are an ITEMIZED deduction; medical counts above 4% of income, not
+// 7.5%; and the federal tax itself is deducted (Form 1040 line 22 plus the net
+// investment income tax, per the booklet's worksheet).
+const ALABAMA_MEDICAL_FLOOR = 0.04;
+const computeAlabamaForm40 = ({ base = 0, retirement = 0, ages = [], wages = 0, interestAndDividends = 0, ded = {}, w2 = {},
+                                federalTax = 0, niit = 0, dependents = 0, filingStatus = 'married_joint' }) => {
+  const seniors = (filingStatus === 'married_joint' ? ages.slice(0, 2) : ages.slice(0, 1)).filter(a => a >= 65).length;
+  const agi = base - Math.min(seniors * ALABAMA_OVER_65_RETIREMENT_EXCLUSION, Math.max(0, retirement));
+  const itemized = {
+    medical: Math.max(0, n_(ded.medicalExpenses) - Math.max(0, agi) * ALABAMA_MEDICAL_FLOOR),
+    propertyTax: n_(ded.propertyTax),
+    fica: Math.max(0, n_(w2.ficaWithheld) - n_(w2.excessSocialSecurity)),
+    localTax: n_(w2.localTax),
+    interest: n_(ded.mortgageInterest) + carLoanAllowed(ded.carLoanInterest, agi, filingStatus),
+    charity: n_(ded.charitableCash) + n_(ded.charitableNonCash),
+  };
+  itemized.total = Object.values(itemized).reduce((s, v) => s + v, 0);
+  const standard = getAlabamaStandardDeduction(agi, filingStatus);
+  const deduction = Math.max(itemized.total, standard);
+  const federal = Math.max(0, federalTax + niit);
+  const exemption = ALABAMA_PERSONAL_EXEMPTION[filingStatus] ?? 1500;
+  const dependentExemption = dependents * (agi <= 50000 ? 1000 : agi <= 100000 ? 500 : 300);
+  const taxable = Math.max(0, agi - deduction - federal - exemption - dependentExemption);
+  const tax = applyStateBrackets(taxable, ALABAMA_TAX_BRACKETS[filingStatus] || ALABAMA_TAX_BRACKETS.single, 1);
+  const L = (label, amount) => ({ label, amount: Math.round(amount * 100) / 100 });
+  return {
+    tax, taxable, itemized, standard, which: itemized.total > standard ? 'itemized' : 'standard',
+    lines: {
+      '5b': L('Wages', wages),
+      '6': L('Interest and dividends', interestAndDividends),
+      '10': L('Alabama adjusted gross income', agi),
+      '11': L(itemized.total > standard ? 'Itemized deductions' : 'Standard deduction', deduction),
+      '12': L('Federal tax deduction', federal),
+      '13': L('Personal exemption', exemption),
+      '14': L('Dependent exemption', dependentExemption),
+      '16': L('Taxable income', taxable),
+      '17': L('Alabama tax', tax),
+    },
+  };
+};
+
 // ============================================================================
 // computeTaxReturn — the whole return, in form order
 // ============================================================================
@@ -5336,13 +5493,14 @@ const computeTaxReturn = (situation = {}) => {
   const ded = situation.deductions || {};
   const pay = situation.payments || {};
   const prior = situation.priorYear || {};
+  const cred = situation.credits || {};
   const k1s = situation.k1s || [];
   const diagnostics = [];
 
   // ── Step 1: route every K-1 and settle basis before anything reaches AGI ───
   const k1Detail = [];
   let k1Interest = 0, k1OrdDiv = 0, k1QualDiv = 0, k1STCG = 0, k1LTCG = 0;
-  let k1SEEarnings = 0, section731Gain = 0;
+  let k1SEEarnings = 0, section731Gain = 0, k1Royalties = 0;
   const passiveActivities = [];
   const qbiBusinesses = [];
 
@@ -5356,7 +5514,7 @@ const computeTaxReturn = (situation = {}) => {
     k1SEEarnings += r.seEarnings;
 
     // Basis moves on ALL income, not just the Schedule E piece.
-    const totalIncomeItems = Math.max(0, r.scheduleE) + r.interest + r.ordinaryDividends
+    const totalIncomeItems = Math.max(0, r.scheduleE) + Math.max(0, r.nonPassive) + r.interest + r.ordinaryDividends
                            + Math.max(0, r.shortTermGain) + Math.max(0, r.longTermGain);
     const lossItems = Math.max(0, -r.scheduleE);
     const basis = applyPartnerBasis({
@@ -5372,6 +5530,8 @@ const computeTaxReturn = (situation = {}) => {
     passiveActivities.push({
       label: k1.label, isPassive: k1.isPassive !== false, amount: scheduleEAfterBasis,
     });
+    if (r.nonPassive) passiveActivities.push({ label: k1.label, isPassive: false, amount: r.nonPassive });
+    k1Royalties += r.royalties;
     if (r.qbi !== 0) {
       qbiBusinesses.push({
         label: k1.label, qbi: r.qbi, w2Wages: r.qbiW2Wages, ubia: r.qbiUbia,
@@ -5390,7 +5550,7 @@ const computeTaxReturn = (situation = {}) => {
     k1Detail.push({
       label: k1.label, isPassive: k1.isPassive !== false,
       routed: r, basis,
-      taxableShare: r.scheduleE + r.interest + r.ordinaryDividends + r.shortTermGain + r.longTermGain,
+      taxableShare: r.scheduleE + r.nonPassive + r.interest + r.ordinaryDividends + r.shortTermGain + r.longTermGain,
       cashDistributed: r.distributions,
     });
   }
@@ -5456,13 +5616,19 @@ const computeTaxReturn = (situation = {}) => {
     return p.age65 ? 65 : 0;
   };
   const age65Count = people.filter(p => p && (p.age65 || (Number.isFinite(p.age) && p.age >= 65))).length;
-  const standardDeduction = getFederalDeduction(filingStatus, yearsFromNow, inflationRate, {
-    age65Count, taxYear, magi: agi,
-  });
+  const standardDeduction = getFederalDeduction(filingStatus, yearsFromNow, inflationRate, { age65Count });
+  // Schedule 1-A is taken with either deduction, so it is not part of the choice.
+  const senior = filingStatus === 'married_separate' ? 0
+    : seniorDeduction(Math.min(age65Count, filingStatus === 'married_joint' ? 2 : 1), taxYear, agi, filingStatus);
+  const oneA = scheduleOneA(ded, agi, filingStatus, taxYear);
+  const additionalDeductions = senior + oneA.total;
 
   const schedA = computeScheduleA({
     ...ded, agi, filingStatus, taxYear,
-    stateIncomeTax: ded.stateIncomeTax ?? n_(w2.stateWithheld),
+    // Paid during the year: withholding, local tax, the first three state
+    // estimates (the fourth is due in January), and anything else entered.
+    stateIncomeTax: ded.stateIncomeTax ?? n_(w2.stateWithheld) + n_(w2.localTax) + n_(ded.stateTaxOther)
+      + (Array.isArray(pay.estimatedState) ? pay.estimatedState.slice(0, 3).reduce((s, v) => s + n_(v), 0) : n_(pay.estimatedState)),
   });
   const capped = applyItemizedBenefitCap(schedA.total, agi, filingStatus, taxYear, yearsFromNow, inflationRate);
   const itemizedTotal = capped.allowed;
@@ -5490,10 +5656,10 @@ const computeTaxReturn = (situation = {}) => {
   }
 
   // ── Step 7: §199A ─────────────────────────────────────────────────────────
-  const taxableBeforeQBI = Math.max(0, agi - deductionTaken);
+  const taxableBeforeQBI = Math.max(0, agi - deductionTaken - additionalDeductions);
   const netCapitalGain = schedD.preferentialGain + qualifiedDividends;
   const qbi = qbiDeduction({
-    businesses: qbiBusinesses, taxableIncomeBeforeQBI: taxableBeforeQBI,
+    businesses: qbiBusinesses, reitDividends: inc.reitDividends, taxableIncomeBeforeQBI: taxableBeforeQBI,
     netCapitalGain, filingStatus, taxYear, yearsFromNow, inflationRate,
   });
 
@@ -5508,6 +5674,18 @@ const computeTaxReturn = (situation = {}) => {
   const ordinaryTax = federalTaxOnTaxableIncome(ordinaryTaxable, filingStatus, yearsFromNow, inflationRate);
   const preferentialTax = calculateCapitalGainsTax(preferential, taxableIncome, filingStatus, yearsFromNow, inflationRate);
   const tax = ordinaryTax + preferentialTax;
+  const amt = alternativeMinimumTax({
+    taxableIncome, addBack: mode === 'itemized' ? schedA.saltDeductible : standardDeduction,
+    preferential, preferentialTax, regularTax: tax, filingStatus, taxYear, inflationRate,
+  });
+  const familyCredit = dependentCredit(cred.childrenUnder17, cred.otherDependents, agi, filingStatus);
+  const otherCredits = n_(cred.foreignTax) + n_(cred.other);
+  const creditsUsed = Math.min(tax + amt, familyCredit + otherCredits);
+  const taxAfterCredits = tax + amt - creditsUsed;
+  if (n_(cred.foreignTax) > (filingStatus === 'married_joint' ? 600 : 300)) {
+    diagnostics.push({ severity: 'info', code: 'foreign-tax-form',
+      message: 'Foreign tax this large needs Form 1116, which can limit the credit. It is counted in full here.' });
+  }
 
   // ── Step 9: Schedule 2 ────────────────────────────────────────────────────
   // NIIT base: portfolio income plus PASSIVE trade-or-business income. That last
@@ -5515,7 +5693,7 @@ const computeTaxReturn = (situation = {}) => {
   // an actively-managed interest escapes.
   const passiveForNIIT = Math.max(0, pal.netPassiveToAGI);
   const netInvestmentIncome = taxableInterest + ordinaryDividends
-                            + Math.max(0, schedD.reportedOnLine7) + passiveForNIIT;
+                            + Math.max(0, schedD.reportedOnLine7) + passiveForNIIT + Math.max(0, k1Royalties);
   const niit = calculateNIIT(netInvestmentIncome, agi, filingStatus);
 
   const addlMedicareThreshold = FICA_ADDITIONAL_MEDICARE_THRESHOLD[filingStatus]
@@ -5525,24 +5703,40 @@ const computeTaxReturn = (situation = {}) => {
                            * FICA_ADDITIONAL_MEDICARE_RATE;
   const otherTaxes = scheduleSE.total + niit + additionalMedicare;
 
-  const totalTax = tax + otherTaxes;
+  const totalTax = taxAfterCredits + otherTaxes;
 
   // ── Step 10: payments, refund or balance due ──────────────────────────────
-  const federalWithheld = n_(w2.federalWithheld);
+  // Form 8959 Part V: the extra 0.9% an employer took is credited here, against
+  // the additional Medicare tax above. Social Security tax over the yearly limit,
+  // which two employers can withhold between them, comes back the same way.
+  const medicareExtraWithheld = n_(w2.additionalMedicareWithheld);
+  const excessSocialSecurity = n_(w2.excessSocialSecurity);
+  const federalWithheld = n_(w2.federalWithheld) + n_(inc.federalWithheld) + medicareExtraWithheld;
   const estimatedFederal = Array.isArray(pay.estimatedFederal)
     ? pay.estimatedFederal.reduce((s, v) => s + n_(v), 0) : n_(pay.estimatedFederal);
-  const totalPayments = federalWithheld + estimatedFederal;
+  const totalPayments = federalWithheld + estimatedFederal + excessSocialSecurity;
   const balance = totalTax - totalPayments;
 
   // ── Step 11: state ────────────────────────────────────────────────────────
   // Ages are passed through because several states key a retirement-income
   // exclusion off them (see STATE_TAX_CONFIG.retirement); defaulting them to 0
   // would silently deny those exclusions to a household old enough to have them.
-  const stateTax = calculateStateTax(
-    agi, state, filingStatus, yearsFromNow, inflationRate, taxableSS, pensions,
-    { totalSS: ssBenefits, primaryAge: ageOf(0), spouseAge: ageOf(1),
-      qualifiedRetirementWithdrawals: iraDistributions });
-  const stateWithheld = n_(w2.stateWithheld);
+  // A 401(k) distribution shares line 5b with pensions, but states that exempt
+  // employer pensions still tax it.
+  const planDistributions = Math.min(pensions, n_(inc.planDistributions));
+  const stateBase = agi - n_(inc.usBondInterest) + n_(w2.stateWageDifference);
+  const alabama = state === 'Alabama' ? computeAlabamaForm40({
+    base: stateBase + scheduleSE.deductibleHalf + n_(adj.studentLoanInterest) - taxableSS - (pensions - planDistributions),
+    retirement: iraDistributions + planDistributions, ages: [ageOf(0), ageOf(1)],
+    wages: wages + n_(w2.stateWageDifference), interestAndDividends: taxableInterest + ordinaryDividends - n_(inc.usBondInterest),
+    ded, w2, federalTax: taxAfterCredits, niit,
+    dependents: n_(cred.childrenUnder17) + n_(cred.otherDependents), filingStatus,
+  }) : null;
+  const stateTax = alabama ? alabama.tax : calculateStateTax(
+    stateBase, state, filingStatus, yearsFromNow, inflationRate, taxableSS, pensions - planDistributions,
+    { totalSS: ssBenefits, primaryAge: ageOf(0), spouseAge: ageOf(1), federalTaxPaid: taxAfterCredits,
+      qualifiedRetirementWithdrawals: iraDistributions + planDistributions });
+  const stateWithheld = n_(w2.stateWithheld) + n_(inc.stateWithheld);
   const estimatedState = Array.isArray(pay.estimatedState)
     ? pay.estimatedState.reduce((s, v) => s + n_(v), 0) : n_(pay.estimatedState);
 
@@ -5592,13 +5786,19 @@ const computeTaxReturn = (situation = {}) => {
       '12': L(mode === 'itemized' ? 'Itemized deductions' : 'Standard deduction',
               deductionTaken, { which: mode }),
       '13': L('Qualified business income deduction (§199A)', qbi.deduction),
-      '14': L('Line 12 plus line 13', deductionTaken + qbi.deduction),
+      'S1A': L('Additional deductions (Schedule 1-A)', additionalDeductions),
+      '14': L('Total deductions', deductionTaken + additionalDeductions + qbi.deduction),
       '15': L('Taxable income', taxableIncome),
       '16': L('Tax', tax),
+      '17': L('Alternative minimum tax (Schedule 2, Part I)', amt),
+      '19': L('Child tax credit and credit for other dependents', Math.min(familyCredit, creditsUsed)),
+      '20': L('Other credits (Schedule 3)', creditsUsed - Math.min(familyCredit, creditsUsed)),
+      '22': L('Tax after credits', taxAfterCredits),
       '23': L('Other taxes (Schedule 2)', otherTaxes),
       '24': L('Total tax', totalTax),
       '25': L('Federal income tax withheld', federalWithheld),
       '26': L('Estimated tax payments', estimatedFederal),
+      '31': L('Excess Social Security tax withheld (Schedule 3)', excessSocialSecurity),
       '33': L('Total payments', totalPayments),
       '34': L('Refund', Math.max(0, -balance)),
       '37': L('Amount you owe', Math.max(0, balance)),
@@ -5610,7 +5810,9 @@ const computeTaxReturn = (situation = {}) => {
       E: { netToAGI: scheduleENet, passive: pal },
       SE: scheduleSE,
       one: { additionalIncome: scheduleOneIncome, adjustments },
-      two: { selfEmploymentTax: scheduleSE.total, niit, additionalMedicare },
+      two: { selfEmploymentTax: scheduleSE.total, niit, additionalMedicare, alternativeMinimum: amt },
+      oneA: { ...oneA, senior, total: additionalDeductions },
+      withholding: { wages: n_(w2.federalWithheld), forms: n_(inc.federalWithheld), additionalMedicare: medicareExtraWithheld },
     },
     qbi,
     k1s: k1Detail,
@@ -5619,6 +5821,7 @@ const computeTaxReturn = (situation = {}) => {
       taxableIncomeApprox: agi, tax: stateTax,
       withheld: stateWithheld, estimated: estimatedState,
       balance: stateTax - stateWithheld - estimatedState,
+      form: alabama,
     },
     fica: {
       socialSecurityWithheld: n_(w2.socialSecurityWithheld),
@@ -5769,7 +5972,7 @@ const paystubDate = (t) => {
 
 // Positioned text → lines of cells. Words closer than about a character apart
 // belong to one cell; a wider gap starts the next column.
-const paystubLines = (pages = []) => pages.flatMap((items, page) => {
+const paystubLines = (pages = [], alsoNumber = null) => pages.flatMap((items, page) => {
   // A run of text can hold a label and its amounts together. Money is always a
   // cell of its own, placed by its share of the run's width.
   const words = items.flatMap(i => {
@@ -5794,7 +5997,7 @@ const paystubLines = (pages = []) => pages.flatMap((items, page) => {
     ws.sort((a, b) => a.x - b.x).forEach(w => {
       const c = cells[cells.length - 1];
       const ch = Math.max(2, (w.x2 - w.x) / w.text.length);
-      const isNumber = (t) => paystubNumber(t) !== null;
+      const isNumber = (t) => paystubNumber(t) !== null || (alsoNumber ? alsoNumber(t) : false);
       if (c && w.x - c.x2 < ch * 1.3 && !isNumber(c.text) && (!isNumber(w.text) || /^[-($]+$/.test(c.text))) {
         c.text += (w.x - c.x2 > ch * 0.2 ? ' ' : '') + w.text; c.x2 = Math.max(c.x2, w.x2);
       } else cells.push({ text: w.text, x: w.x, x2: w.x2 });
@@ -6038,6 +6241,176 @@ const withPaystub = (row, { ytd, payDate, payFrequency, employer }) => {
   };
 };
 
+// ── READING A TAX FORM ───────────────────────────────────────────────────────
+// W-2s, K-1s, 1099s and 1098s, from the same positioned text as a paystub. Every
+// payroll and brokerage prints them differently, but the IRS fixes the words in
+// each box, so each number is matched to the label it sits beside or beneath.
+// `find` locates the label; a null key is a box that is recognised only so its
+// number is not mistaken for a neighbour's. Nothing is kept until it is checked,
+// and no Social Security or account number is ever read out.
+const TAX_FORMS = {
+  w2: { title: 'W-2', is: /wage and tax statement|\bform w-?2\b|\bw-2\b/i, money: true, issuer: /employer'?s name/i, fields: [
+    ['b1', '1 — Wages', /wages, ?tips,? (and )?other/i], ['b2', '2 — Federal tax withheld', /federal income tax with/i],
+    ['b3', '3 — Social Security wages', /social security wages/i], ['b4', '4 — Social Security tax', /social security tax with/i],
+    ['b5', '5 — Medicare wages', /medicare wages/i], ['b6', '6 — Medicare tax', /medicare tax with/i],
+    ['b16', '16 — State wages', /state wages/i], ['b17', '17 — State tax withheld', /state income tax/i], ['b19', '19 — Local tax withheld', /local income tax/i],
+    [null, '', /social security tips/i], [null, '', /allocated tips/i], [null, '', /dependent care/i], [null, '', /nonqualified plans/i],
+    [null, '', /see instr|^12[a-d]\b/i], [null, '', /^14 ?other|^other$/i], [null, '', /local wages/i], [null, '', /state id/i], [null, '', /verification code|control number/i]] },
+  k1p: { title: 'K-1 (partnership)', is: /schedule k-?1[\s\S]*\b1065\b/i, issuer: /partnership'?s name/i, fields: [
+    ['b1_ordinaryBusiness', '1 — Ordinary business income', /ordinary business income/i], ['b2_rental', '2 — Net rental real estate', /net rental real estate/i],
+    ['b3_otherRental', '3 — Other net rental', /other net rental/i], [null, '', /guaranteed payments for/i], ['b4c_guaranteed', '4c — Guaranteed payments', /total guaranteed/i],
+    ['b5_interest', '5 — Interest income', /interest income/i], ['b6a_ordinaryDiv', '6a — Ordinary dividends', /ordinary dividends/i],
+    ['b6b_qualifiedDiv', '6b — Qualified dividends', /qualified dividends/i], [null, '', /dividend equivalents/i], ['b7_royalties', '7 — Royalties', /^(7 )?royalties/i],
+    ['b8_shortTermGain', '8 — Short-term capital gain', /short-term capital gain/i], ['b9a_longTermGain', '9a — Long-term capital gain', /long-term capital gain/i],
+    [null, '', /collectibles/i], [null, '', /unrecaptured/i], ['b10_section1231', '10 — Section 1231 gain', /section 1231/i],
+    ['b11_otherIncome', '11 — Other income', /^(11 )?other income/i], ['b12_section179', '12 — Section 179 deduction', /section 179/i],
+    ['b13_deductions', '13 — Deductions', /^(13 )?other deductions/i, null], ['b14a_seEarnings', '14a — Self-employment earnings', /self-employment earnings/i, /^A$/],
+    [null, '', /^(15 )?credits/i], [null, '', /schedule k-3/i], [null, '', /alternative minimum/i], [null, '', /tax-exempt income/i],
+    ['b19_distributions', '19 — Distributions', /^(19 )?distributions/i, /^[AB]$/], [null, '', /^(20 )?other information/i], [null, '', /foreign taxes paid/i]] },
+  k1s: { title: 'K-1 (S corporation)', is: /schedule k-?1[\s\S]*\b1120-?s\b/i, issuer: /corporation'?s name/i, fields: [
+    ['b1_ordinaryBusiness', '1 — Ordinary business income', /ordinary business income/i], ['b2_rental', '2 — Net rental real estate', /net rental real estate/i],
+    ['b3_otherRental', '3 — Other net rental', /other net rental/i], ['b5_interest', '4 — Interest income', /interest income/i],
+    ['b6a_ordinaryDiv', '5a — Ordinary dividends', /ordinary dividends/i], ['b6b_qualifiedDiv', '5b — Qualified dividends', /qualified dividends/i],
+    ['b7_royalties', '6 — Royalties', /^(6 )?royalties/i], ['b8_shortTermGain', '7 — Short-term capital gain', /short-term capital gain/i],
+    ['b9a_longTermGain', '8a — Long-term capital gain', /long-term capital gain/i], [null, '', /collectibles/i], [null, '', /unrecaptured/i],
+    ['b10_section1231', '9 — Section 1231 gain', /section 1231/i], ['b11_otherIncome', '10 — Other income', /^(10 )?other income/i],
+    ['b12_section179', '11 — Section 179 deduction', /section 179/i], ['b13_deductions', '12 — Deductions', /^(12 )?other deductions/i, null],
+    ['b19_distributions', '16D — Distributions', /items affecting/i, /^D$/], [null, '', /^(13 )?credits/i], [null, '', /schedule k-3/i],
+    [null, '', /alternative min/i], [null, '', /^(17 )?other informat/i]] },
+  '1099int': { title: '1099-INT', is: /1099-?\s?int\b/i, money: true, issuer: /payer'?s name/i, fields: [
+    ['interest', '1 — Interest income', /(^|1[ .-]+)interest income/i], ['penalty', '2 — Early withdrawal penalty', /early withdrawal penalty/i],
+    ['usBonds', '3 — US savings bond and Treasury interest', /interest on u\.?s\.? /i], ['federalWithheld', '4 — Federal tax withheld', /federal income tax with/i],
+    [null, '', /investment expenses/i], ['foreignTax', '6 — Foreign tax paid', /foreign tax paid/i], ['taxExempt', '8 — Tax-exempt interest', /tax-exempt interest/i],
+    [null, '', /private activity/i], [null, '', /market discount/i], [null, '', /bond premium/i], ['stateWithheld', '17 — State tax withheld', /state tax with/i]] },
+  '1099div': { title: '1099-DIV', is: /1099-?\s?div\b/i, money: true, issuer: /payer'?s name/i, fields: [
+    ['ordinary', '1a — Ordinary dividends', /total ordinary dividends/i], ['qualified', '1b — Qualified dividends', /qualified dividends/i],
+    ['capitalGain', '2a — Capital gain distributions', /total capital gain/i], [null, '', /unrecap/i], [null, '', /section 1202/i], [null, '', /collectibles/i],
+    [null, '', /section 897/i], [null, '', /nondividend/i], ['federalWithheld', '4 — Federal tax withheld', /federal income tax with/i],
+    ['reit', '5 — Section 199A dividends', /section 199a/i], [null, '', /investment expenses/i], ['foreignTax', '7 — Foreign tax paid', /foreign tax paid/i],
+    [null, '', /liquidation/i], ['taxExempt', '12 — Exempt-interest dividends', /exempt-interest dividends/i], [null, '', /private activity/i],
+    ['stateWithheld', '16 — State tax withheld', /state tax with/i]] },
+  '1099r': { title: '1099-R', is: /1099-?\s?r\b/i, money: true, issuer: /payer'?s name/i, fields: [
+    ['gross', '1 — Gross distribution', /gross distribution/i], ['taxable', '2a — Taxable amount', /(2a[ .-]*)?taxable amount(?!.*not determined)/i],
+    [null, '', /not determined/i], [null, '', /capital gain/i], ['federalWithheld', '4 — Federal tax withheld', /federal income tax/i],
+    [null, '', /employee contributions/i], [null, '', /net unrealized/i], [null, '', /percentage of total/i], [null, '', /allocable to irr/i],
+    ['stateWithheld', '14 — State tax withheld', /state tax with/i], [null, '', /state distribution/i], [null, '', /local (tax|distribution)/i]] },
+  '1098': { title: '1098', is: /\b1098\b(?!-[a-z])/i, money: true, issuer: /recipient'?s\/lender'?s name/i, fields: [
+    ['interest', '1 — Mortgage interest', /mortgage interest received/i], [null, '', /outstanding mortgage/i], [null, '', /refund of overpaid/i],
+    [null, '', /mortgage insurance/i], ['points', '6 — Points paid', /points paid/i], ['propertyTax', '10 — Property tax', /(real estate|property) tax|^(10 )?other$/i]] },
+  ssa1099: { title: 'SSA-1099', is: /ssa-?1099/i, money: true, fields: [
+    ['benefits', '5 — Net benefits', /net benefits/i], [null, '', /benefits paid/i], [null, '', /benefits repaid/i],
+    ['federalWithheld', '6 — Federal tax withheld', /voluntary federal income tax/i]] },
+  '1099b': { title: '1099-B', fields: [['shortTerm', 'Net short-term gain or loss'], ['longTerm', 'Net long-term gain or loss'],
+    ['federalWithheld', '4 — Federal tax withheld']] },
+};
+const taxFormNumber = (text, moneyOnly) => {
+  const c = paystubText(text).replace(/[$\s*]/g, '');
+  const m = c.match(/^(\(|-)?(\d{1,3}(?:,\d{3})+|\d+)(\.\d{0,2})?(\)|-)?$/);
+  if (!m || (moneyOnly && !/\.\d{2}$/.test(m[2] + (m[3] || '')))) return null;
+  // On a K-1 bare digits may be a box number, a code or a year.
+  if (!moneyOnly && !m[3] && !/,/.test(m[2]) && (m[2].length < 3 || /^(19|20)\d\d$/.test(m[2]) || m[2].length > 8)) return null;
+  const v = parseFloat(m[2].replace(/,/g, '') + (m[3] || ''));
+  return m[1] || m[4] ? -v : v;
+};
+const readTaxForm = (type, lines) => {
+  const def = TAX_FORMS[type];
+  const labels = [], numbers = [];
+  lines.forEach((line, row) => line.cells.forEach((c, i) => {
+    const ch = (c.x2 - c.x) / Math.max(1, c.text.length);
+    let text = c.text, code = null, coded = text.match(/^([A-Z]{1,2})\*? +([($-]?[\d,.]+\)?)$/);
+    if (coded) { code = coded[1]; text = coded[2]; }
+    else if (i > 0 && /^[A-Z]{1,2}\*?$/.test(line.cells[i - 1].text) && c.x - line.cells[i - 1].x2 < 130) code = line.cells[i - 1].text.replace('*', '');
+    let v = taxFormNumber(text, def.money);
+    // One or two bare digits are an amount only when no words follow them: a box
+    // number always has its label beside it.
+    if (v === null && !def.money && /^\(?-?\d{1,2}\)?$/.test(text) && !(line.cells[i + 1] && line.cells[i + 1].x - c.x2 < 40)
+      && lines[row - 1] && c.x2 - c.x < 40) v = /[(-]/.test(text) ? -parseInt(text.replace(/\D/g, ''), 10) : parseInt(text, 10);
+    if (v !== null) { numbers.push({ v, code, row, page: line.page, y: line.y, x: c.x, x2: c.x2 }); return; }
+    def.fields.forEach(([key, , find, codes], at) => {
+      const m = find && c.text.match(find);
+      if (m) labels.push({ key, codes, at, page: line.page, y: line.y, x: c.x + m.index * ch, x2: c.x2 });
+    });
+  }));
+  const found = {}, notes = [];
+  numbers.forEach(n => {
+    const mid = (n.x + n.x2) / 2;
+    // Beside: the closest label to the left on this line. Beneath: the closest
+    // line above, within a box's height, whose column this number stands in.
+    // A K-1 is all boxes, so a label far to the left there is another column's.
+    const beside = labels.filter(l => l.page === n.page && Math.abs(l.y - n.y) <= 4 && l.x < n.x).sort((a, b) => b.x - a.x)[0];
+    const above = labels.filter(l => l.page === n.page && n.y - l.y > 4 && n.y - l.y <= (l.codes !== undefined ? 100 : 36) && l.x - 34 <= mid && mid - l.x < 200
+      && !labels.some(o => o !== l && o.page === l.page && Math.abs(o.y - l.y) <= 8 && o.x > l.x + 20 && o.x - 6 <= mid))
+      .sort((a, b) => (Math.abs(a.y - b.y) > 8 ? b.y - a.y : (a.x - 6 > mid) - (b.x - 6 > mid) || b.x - a.x))[0];
+    const near = beside && n.x - beside.x2 > -2 && n.x - beside.x2 < 40 && !(above && above.x > beside.x2);
+    const l = near ? beside : above || (def.money ? beside : null);
+    if (!l || !l.key) return;
+    if (l.codes && !(n.code && l.codes.test(n.code))) return;
+    // Cash and property gifts in the deductions box go to Schedule A instead.
+    if (l.codes === null && /^[A-G]$/.test(n.code || '')) { notes.push({ kind: 'charity', amount: Math.abs(n.v) }); return; }
+    (found[l.key] = found[l.key] || []).push(n);
+  });
+  const boxes = {}, unsure = [];
+  Object.entries(found).forEach(([k, list]) => {
+    // Forms print several copies of themselves, so a repeat is not a second amount.
+    const distinct = [...new Set(list.map(n => n.v))];
+    boxes[k] = k === 'b13_deductions' ? distinct.reduce((s, v) => s + Math.abs(v), 0) : k === 'b19_distributions' ? Math.abs(distinct[0]) : distinct[0];
+    if (distinct.length > 1 && k !== 'b13_deductions') unsure.push(k);
+  });
+  // The payer's name: the first line of words under its heading.
+  let issuer = '';
+  if (def.issuer) {
+    for (let i = 0; i < lines.length && !issuer; i++) {
+      const h = lines[i].cells.find(c => def.issuer.test(c.text));
+      if (!h) continue;
+      for (const line of lines.slice(i + 1, i + 6)) {
+        if (line.page !== lines[i].page || line.y - lines[i].y > 45) break;
+        const c = line.cells.find(q => Math.abs(q.x - h.x) < 45);
+        if (c && /[a-z]{2}/i.test(c.text) && !/province|country|zip|telephone|street|code|\d-\d{4}/i.test(c.text)) { issuer = c.text.slice(0, 60); break; }
+      }
+    }
+  }
+  return { type, boxes, unsure, notes, issuer };
+};
+const parseTaxDocument = (pages = []) => {
+  const lines = paystubLines(pages, (t) => taxFormNumber(t) !== null);
+  const all = lines.map(l => l.cells.map(c => c.text).join(' ')).join('\n');
+  const year = (all.match(/(?:calendar year|tax year|statement|form 1099\S*|w-2)\D{0,40}\b(20[2-3]\d)\b/i) || all.match(/\b(20[2-3]\d)\b/) || [])[1];
+  const types = /schedule k-?1/i.test(all) ? [TAX_FORMS.k1s.is.test(all) ? 'k1s' : TAX_FORMS.k1p.is.test(all) ? 'k1p' : null].filter(Boolean)
+    : ['ssa1099', '1099int', '1099div', '1099r', '1098', 'w2'].filter(t => TAX_FORMS[t].is.test(all));
+  const docs = types.map(t => readTaxForm(t, lines)).filter(d => Object.values(d.boxes).some(v => v));
+  docs.forEach(d => {
+    d.year = year ? Number(year) : null;
+    if (d.type === '1099r') {
+      d.kind = /ira\W{0,6}(sep|simple)[\s\S]{0,200}\bX\b/i.test(all) ? 'ira' : 'plan';
+      if (d.boxes.taxable === undefined) d.boxes.taxable = 0;
+    }
+    if (!/^k1/.test(d.type)) return;
+    // The section 199A figures come on an attached statement, one line each.
+    const start = lines.findIndex((l, i) => /199a|qualified business income/i.test(l.cells.map(c => c.text).join(' '))
+      && lines.slice(i, i + 40).some(q => /w-?2 wages/i.test(q.cells.map(c => c.text).join(' '))));
+    if (start < 0) return;
+    let qbi = null;
+    lines.slice(start, start + 45).forEach(l => {
+      const text = l.cells.map(c => c.text).join(' ');
+      const v = l.cells.map(c => taxFormNumber(c.text)).filter(x => x !== null).pop();
+      if (v === undefined) return;
+      if (/w-?2 wages/i.test(text)) d.boxes.b20z_w2Wages = d.boxes.b20z_w2Wages ?? v;
+      else if (/ubia|unadjusted basis/i.test(text)) d.boxes.b20z_ubia = d.boxes.b20z_ubia ?? v;
+      else if (/ordinary (business )?income|rental income|^\W*(qbi|qualified business income)\b/i.test(text)) qbi = (qbi || 0) + v;
+    });
+    if (qbi !== null) d.boxes.b20z_qbi = qbi;
+  });
+  return { docs, year: year ? Number(year) : null };
+};
+// A W-2 carries its own arithmetic: Social Security is 6.2% of box 3 and Medicare
+// at least 1.45% of box 5. If they agree, the boxes were read from the right places.
+const taxFormCheck = (type, b = {}) => {
+  if (type !== 'w2' || !(n_(b.b5) > 0) || !(n_(b.b6) > 0)) return null;
+  const ss = n_(b.b3) * FICA_SS_RATE, med = n_(b.b5) * FICA_MEDICARE_RATE;
+  const extra = Math.max(0, n_(b.b5) - 200000) * FICA_ADDITIONAL_MEDICARE_RATE;
+  return { agrees: Math.abs(ss - n_(b.b4)) < 2 && (Math.abs(med - n_(b.b6)) < 2 || Math.abs(med + extra - n_(b.b6)) < 2) };
+};
+
 // Federal estimated payment dates for a tax year (§6654(c)). A date on a weekend
 // or holiday moves to the next business day: Emancipation Day in Washington moves
 // some Aprils, and Martin Luther King Day some Januaries.
@@ -6058,7 +6431,7 @@ const estimatedTaxDueDates = (taxYear) => {
 // ── THE NEXT TAX YEAR ────────────────────────────────────────────────────────
 // The tab holds one tax year at a time and keeps the others beside it, so last
 // year can be finished in the spring while this year is already under way.
-const currentYearIsEmpty = (cy = {}) => !(cy.payroll || []).length && !(cy.k1s || []).length
+const currentYearIsEmpty = (cy = {}) => !(cy.payroll || []).length && !(cy.k1s || []).length && !(cy.w2s || []).length && !(cy.forms || []).length
   && !Object.values(cy.otherIncome || {}).some(v => Number(v))
   && !Object.values(cy.adjustments || {}).some(v => Number(v))
   && !Object.entries(cy.deductions || {}).some(([k, v]) => k !== 'mode' && Number(v))
@@ -6066,6 +6439,11 @@ const currentYearIsEmpty = (cy = {}) => !(cy.payroll || []).length && !(cy.k1s |
   && !Number((cy.priorYearReturn || {}).agi) && !Number((cy.priorYearReturn || {}).totalTax);
 
 const priorReturnFrom = (cy, pi) => {
+  // The filed return, once it has been typed in, beats this tab's own figures.
+  const filed = cy.filedReturn || {};
+  if (n_(filed['11']) > 0 && Number.isFinite(filed['24'])) {
+    return { taxYear: cy.taxYear, agi: filed['11'], totalTax: filed['24'], fromTab: true };
+  }
   const r = computeTaxReturn(buildTaxSituation(cy, pi));
   return { taxYear: cy.taxYear, agi: Math.round(r.lines['11'].amount), totalTax: Math.round(r.lines['24'].amount), fromTab: true };
 };
@@ -6092,14 +6470,20 @@ const startNextTaxYear = (cy, pi) => {
       },
     };
   });
-  const other = cy.otherIncome || {};
-  const { medicalExpenses, ...deductions } = cy.deductions || { mode: 'auto' };
+  // What the forms showed becomes the estimate until next year's forms arrive.
+  const seen = buildTaxSituation(cy, pi);
+  const typed = cy.otherIncome || {};
+  const other = { ...typed, ...['taxableInterest', 'taxExemptInterest', 'ordinaryDividends', 'qualifiedDividends', 'pensions', 'iraDistributions', 'socialSecurityBenefits']
+    .reduce((o, k) => (seen.income[k] || typed[k] !== undefined ? { ...o, [k]: seen.income[k] } : o), {}) };
+  const { medicalExpenses, stateTaxOther, ...kept } = cy.deductions || { mode: 'auto' };
+  const deductions = { ...kept, ...['mortgageInterest', 'propertyTax']
+    .reduce((o, k) => (seen.deductions[k] || kept[k] !== undefined ? { ...o, [k]: seen.deductions[k] } : o), {}) };
   return {
     ...finished, taxYear, payroll,
     k1s: (cy.k1s || []).map(k => ({ ...k, boxes: { ...(k.boxes || {}) } })),
     estimatedPayments: { federal: [0, 0, 0, 0], state: [0, 0, 0, 0] },
     otherIncome: { ...other, shortTermGain: 0, longTermGain: 0, shortTermLossCarryforward: 0, longTermLossCarryforward: 0, otherIncome: 0 },
-    deductions,
+    deductions, w2s: [], forms: [], filedReturn: {},
     priorYearReturn: priorReturnFrom(cy, pi),
     otherYears: { ...(otherYears || {}), [cy.taxYear]: finished },
   };
@@ -6113,8 +6497,20 @@ const switchTaxYear = (cy, year, pi) => {
   const { [year]: next, ...others } = otherYears;
   const kept = { ...others, [cy.taxYear]: shown };
   const before = kept[year - 1];
-  const priorYearReturn = before && (next.priorYearReturn || {}).fromTab ? priorReturnFrom(before, pi) : next.priorYearReturn;
+  const priorYearReturn = before && !currentYearIsEmpty(before) && ((next.priorYearReturn || {}).fromTab || !n_((next.priorYearReturn || {}).agi)) ? priorReturnFrom(before, pi) : next.priorYearReturn;
   return { ...next, priorYearReturn, otherYears: kept };
+};
+
+// A blank page for a year already finished, to check this tab against the return
+// that was filed for it. Nothing is carried back: that would be guessing.
+const FIRST_RETURN_YEAR = 2025;
+const addPastTaxYear = (cy, year) => {
+  const { otherYears = {}, ...shown } = cy;
+  if (year < FIRST_RETURN_YEAR || year === cy.taxYear) return cy;
+  if (otherYears[year]) return cy;
+  return { taxYear: year, payroll: [], k1s: [], w2s: [], forms: [], estimatedPayments: { federal: [0, 0, 0, 0], state: [0, 0, 0, 0] },
+    priorYearReturn: { taxYear: null, agi: null, totalTax: null }, otherIncome: {}, adjustments: {}, deductions: { mode: 'auto' },
+    otherYears: { ...otherYears, [cy.taxYear]: shown } };
 };
 
 // The slice that describes `year`, whichever one is on screen.
@@ -6796,8 +7192,41 @@ const buildTaxSituation = (cy = {}, pi = {}, opts = {}) => {
     }),
   }));
 
-  const sum = (f) => payroll.reduce((s, p) => s + n_(f(p.projected.projected)), 0);
   const other = cy.otherIncome || {};
+  // A W-2 is the final figure, so it replaces the paycheck estimate it names.
+  const w2s = cy.w2s || [];
+  const replaced = new Set(w2s.map(w => w.payrollId).filter(Boolean));
+  const base = PUBLISHED_FIGURES.wageBase.years[taxYear];
+  const wb = publishedFor('wageBase', taxYear - BASE_TAX_YEAR, pi.inflationRate ?? 0.03);
+  const wageBase = base || wb.table * wb.factor;
+  const jobs = [
+    ...payroll.filter(p => !replaced.has(p.row.id)).map(p => {
+      const y = p.projected.projected, ss = Math.min(n_(y.socialSecurityWages), wageBase);
+      return { owner: p.row.owner || 'me', wages: y.fedTaxableWages, stateWages: y.fedTaxableWages, federal: y.federalWithheld, state: y.stateWithheld,
+        ssWages: y.socialSecurityWages, ssTax: ss * FICA_SS_RATE, medicareWages: y.medicareWages,
+        extraMedicare: Math.max(0, n_(y.medicareWages) - 200000) * FICA_ADDITIONAL_MEDICARE_RATE, local: 0 };
+    }),
+    ...w2s.map(w => {
+      const b = w.boxes || {};
+      return { owner: w.owner || 'me', wages: b.b1, stateWages: n_(b.b16) || n_(b.b1), federal: b.b2, state: b.b17,
+        ssWages: b.b3, ssTax: n_(b.b4), medicareWages: b.b5,
+        // Under a dollar is rounding on the form, not extra tax.
+        extraMedicare: ((x) => (x > 1 ? x : 0))(n_(b.b6) - n_(b.b5) * FICA_MEDICARE_RATE), local: b.b19 };
+    }),
+  ];
+  const sum = (k) => jobs.reduce((s, j) => s + n_(j[k]), 0);
+  // The Social Security limit is per person; only two or more employers pass it.
+  const excessSS = ['me', 'spouse'].reduce((t, who) => {
+    const own = jobs.filter(j => j.owner === who);
+    return t + (own.length > 1 ? Math.max(0, own.reduce((s, j) => s + j.ssTax, 0) - wageBase * FICA_SS_RATE) : 0);
+  }, 0);
+
+  // 1099s and 1098s add to what is typed under Everything else.
+  const form = (type, key, only) => (cy.forms || []).filter(f => f.type === type && (!only || only(f)))
+    .reduce((s, f) => s + n_((f.boxes || {})[key]), 0);
+  const isIRA = (f) => f.kind === 'ira', isPlan = (f) => f.kind !== 'ira' && f.kind !== 'pension', isEmployer = (f) => f.kind !== 'ira';
+  const ded = cy.deductions || { mode: 'auto' };
+  const credits = cy.credits || {};
 
   return {
     taxYear,
@@ -6809,25 +7238,35 @@ const buildTaxSituation = (cy = {}, pi = {}, opts = {}) => {
       ...(pi.filingStatus === 'married_joint' ? [{ age: ageInTaxYear(pi, 'spouse', taxYear) }] : []),
     ],
     w2: {
-      wages: sum(p => p.fedTaxableWages),
-      federalWithheld: sum(p => p.federalWithheld),
-      stateWithheld: sum(p => p.stateWithheld),
-      socialSecurityWages: sum(p => p.socialSecurityWages),
-      medicareWages: sum(p => p.medicareWages),
+      wages: sum('wages'),
+      federalWithheld: sum('federal'),
+      stateWithheld: sum('state'),
+      socialSecurityWages: sum('ssWages'),
+      medicareWages: sum('medicareWages'),
+      additionalMedicareWithheld: sum('extraMedicare'),
+      excessSocialSecurity: excessSS,
+      ficaWithheld: sum('ssTax') + sum('medicareWages') * FICA_MEDICARE_RATE + sum('extraMedicare'),
+      stateWageDifference: sum('stateWages') - sum('wages'),
+      localTax: sum('local'),
     },
     income: {
-      taxableInterest: n_(other.taxableInterest),
-      taxExemptInterest: n_(other.taxExemptInterest),
-      ordinaryDividends: n_(other.ordinaryDividends),
-      qualifiedDividends: n_(other.qualifiedDividends),
-      shortTermGain: n_(other.shortTermGain),
-      longTermGain: n_(other.longTermGain),
+      taxableInterest: n_(other.taxableInterest) + form('1099int', 'interest') + form('1099int', 'usBonds'),
+      taxExemptInterest: n_(other.taxExemptInterest) + form('1099int', 'taxExempt') + form('1099div', 'taxExempt'),
+      usBondInterest: form('1099int', 'usBonds'),
+      ordinaryDividends: n_(other.ordinaryDividends) + form('1099div', 'ordinary'),
+      qualifiedDividends: n_(other.qualifiedDividends) + form('1099div', 'qualified'),
+      reitDividends: form('1099div', 'reit'),
+      shortTermGain: n_(other.shortTermGain) + form('1099b', 'shortTerm'),
+      longTermGain: n_(other.longTermGain) + form('1099b', 'longTerm') + form('1099div', 'capitalGain'),
       shortTermLossCarryforward: n_(other.shortTermLossCarryforward),
       longTermLossCarryforward: n_(other.longTermLossCarryforward),
-      iraDistributions: n_(other.iraDistributions),
-      pensions: n_(other.pensions),
-      socialSecurityBenefits: n_(other.socialSecurityBenefits),
+      iraDistributions: n_(other.iraDistributions) + form('1099r', 'taxable', isIRA),
+      pensions: n_(other.pensions) + form('1099r', 'taxable', isEmployer),
+      planDistributions: form('1099r', 'taxable', isPlan),
+      socialSecurityBenefits: n_(other.socialSecurityBenefits) + form('ssa1099', 'benefits'),
       otherIncome: n_(other.otherIncome),
+      federalWithheld: (cy.forms || []).reduce((s, f) => s + n_((f.boxes || {}).federalWithheld), 0),
+      stateWithheld: (cy.forms || []).reduce((s, f) => s + n_((f.boxes || {}).stateWithheld), 0),
     },
     k1s: cy.k1s || [],
     adjustments: {
@@ -6837,9 +7276,12 @@ const buildTaxSituation = (cy = {}, pi = {}, opts = {}) => {
       hsaDeduction: n_((cy.adjustments || {}).hsaDirectContribution),
       deductibleIRA: n_((cy.adjustments || {}).deductibleIRA),
       studentLoanInterest: n_((cy.adjustments || {}).studentLoanInterest),
-      other: n_((cy.adjustments || {}).other),
+      other: n_((cy.adjustments || {}).other) + form('1099int', 'penalty'),
     },
-    deductions: cy.deductions || { mode: 'auto' },
+    deductions: { ...ded,
+      mortgageInterest: n_(ded.mortgageInterest) + form('1098', 'interest') + form('1098', 'points'),
+      propertyTax: n_(ded.propertyTax) + form('1098', 'propertyTax') },
+    credits: { ...credits, foreignTax: n_(credits.foreignTax) + form('1099div', 'foreignTax') + form('1099int', 'foreignTax') },
     payments: {
       estimatedFederal: (cy.estimatedPayments || {}).federal || [],
       estimatedState: (cy.estimatedPayments || {}).state || [],
@@ -9387,7 +9829,7 @@ const planAssumptions = (pi = {}, accts = []) => {
     '2026 Social Security Trustees Report');
 
   // Taxes.
-  const years = Object.keys(PUBLISHED_FIGURES.brackets.years).map(Number);
+  const years = Object.keys(PUBLISHED_FIGURES.brackets.years).map(Number).filter(y => y >= BASE_TAX_YEAR);
   const status = { married_joint: 'married filing jointly', married_separate: 'married filing separately',
     head_of_household: 'head of household', single: 'single' }[pi.filingStatus || 'single'] || pi.filingStatus;
   add('Taxes', 'Federal tax', `today’s law, ${status}`,
@@ -13596,6 +14038,8 @@ const describePlanPatch = (state, patch) => {
 
     // ── Current Year tab ──────────────────────────────────────────────────
     payScheduleFrom, estimatedTaxDueDates, paystubLines, parsePaystub, paystubMedicareCheck, withPaystub,
+    parseTaxDocument, TAX_FORMS, taxFormCheck, addPastTaxYear, FIRST_RETURN_YEAR, computeAlabamaForm40, alternativeMinimumTax,
+    FEDERAL_TAX_BRACKETS_2025, STANDARD_DEDUCTION_2025, scheduleOneA, dependentCredit,
     currentYearIsEmpty, startNextTaxYear, switchTaxYear, currentYearSliceFor, ageInTaxYear,
 
     // ── FICA / payroll ────────────────────────────────────────────────────

@@ -17190,7 +17190,7 @@ section('P157 — official 2027 figures, and each figure grown at its own index'
   eq(engine.contributionLimitsFor(2027).catchUp60to63, 11750, 'ages 60–63 catch-up $11,750');
   eq(engine.contributionLimitsFor(2027).hsaFamily, 9000, 'HSA family $9,000');
   eq(engine.contributionLimitsFor(2040).deferral, 25500, 'a year past the published ones reads the latest');
-  eq(engine.contributionLimitsFor(2019).deferral, 24500, 'and one before them the earliest');
+  eq(engine.contributionLimitsFor(2019).deferral, 23500, 'and one before them the earliest');
   eq(engine.LATEST_PUBLISHED_TAX_YEAR, 2027, 'the app knows which year it has official figures for');
 
   // Past 2027, each figure grows at the index the law gives it.
@@ -17514,6 +17514,132 @@ section('P162 — reading a paystub');
   eq(JSON.stringify(row.remainder), '{"deferralPercent":10}', 'a chosen deferral rate stays; an old count does not');
   const last = engine.projectPayrollYearEnd({ ...row, remainder: { payPeriodsRemaining: 0 } }, { taxYear: 2026, age: 50 });
   eq(last.projected.grossPay, 68680, 'the last paycheck of the year adds nothing');
+}
+
+section('P166 — a 2025 return, from the official 2025 tables');
+{
+  const pi = { ...engine.DEFAULT_PLAN_INFO, filingStatus: 'married_joint', state: 'Texas', myAge: 50, spouseAge: 50, myBirthYear: 1976, spouseBirthYear: 1976 };
+  const run = (cy, over = {}) => engine.computeTaxReturn(engine.buildTaxSituation({ taxYear: 2025, payroll: [], ...cy }, { ...pi, ...over }));
+  const w2 = (boxes, more = {}) => ({ id: Math.random(), owner: 'me', payrollId: null, boxes, ...more });
+  const amt = (r, k) => r.lines[k].amount;
+
+  // Rev. Proc. 2024-40 Table 1: $35,302 plus 24% over $206,700.
+  let r = run({ w2s: [w2({ b1: 250000 })] });
+  eq(amt(r, '12'), 31500, 'the 2025 joint standard deduction');
+  approx(amt(r, '16'), 35302 + 0.24 * (218500 - 206700), 'and the 2025 brackets', 1e-9);
+  approx(engine.computeTaxReturn({ taxYear: 2025, filingStatus: 'single', w2: { wages: 15750 + 626350 } }).lines['16'].amount, 188769.75, 'the single table reaches the published figure');
+  approx(engine.computeTaxReturn({ taxYear: 2025, filingStatus: 'head_of_household', w2: { wages: 23625 + 626350 } }).lines['16'].amount, 187031.50, 'and head of household');
+  approx(engine.computeTaxReturn({ taxYear: 2025, filingStatus: 'married_separate', w2: { wages: 15750 + 375800 } }).lines['16'].amount, 101077.25, 'and married separate');
+
+  // QBI: the 2025 range is $100,000 wide, not 2026's $150,000.
+  r = run({ w2s: [w2({ b1: 0 })], otherIncome: { taxableInterest: 0 }, k1s: [{ id: 1, boxes: { b1_ordinaryBusiness: 394600 + 50000 + 31500, b20z_qbi: 100000 } }] });
+  approx(r.qbi.phase, 0.5, 'halfway through the 2025 phase-in', 1e-9);
+
+  // Form 8959 Part V, and Social Security over the limit from two employers.
+  r = run({ w2s: [w2({ b1: 300000, b2: 60000, b3: 176100, b4: 10918.2, b5: 300000, b6: 5250 })] });
+  approx(amt(r, '23'), 450, 'extra Medicare tax is due over $250,000 jointly', 1e-9);
+  approx(amt(r, '25'), 60900, 'but the employer withheld it over $200,000, and that is credited', 1e-9);
+  r = run({ w2s: [w2({ b1: 100000, b3: 100000, b4: 6200, b5: 100000, b6: 1450 }), w2({ b1: 100000, b3: 100000, b4: 6200, b5: 100000, b6: 1450 })] });
+  approx(amt(r, '31'), 12400 - 176100 * 0.062, 'two employers can withhold too much Social Security', 1e-6);
+  r = run({ w2s: [w2({ b1: 100000, b3: 100000, b4: 6200 }), w2({ b1: 100000, b3: 100000, b4: 6200 }, { owner: 'spouse' })] });
+  eq(amt(r, '31'), 0, 'but the limit is each person’s own');
+
+  // Form 6251, by hand: income 1,500,000 with the standard deduction added back,
+  // exemption 137,000 - 25% x 247,300, 26% of what is left after the gains.
+  r = run({ w2s: [w2({ b1: 300000 })], otherIncome: { longTermGain: 1200000 } });
+  approx(amt(r, '17'), 0.26 * (1500000 - 75175 - 1200000) - 50134, 'alternative minimum tax', 1e-6);
+  eq(amt(run({ w2s: [w2({ b1: 250000 })] }), '17'), 0, 'and none on ordinary pay');
+
+  // Schedule 1-A and credits.
+  approx(amt(run({ w2s: [w2({ b1: 310500 })], deductions: { overtime: 5000 } }), 'S1A'), 4000, 'overtime loses $100 for each full $1,000 over $300,000', 1e-9);
+  approx(amt(run({ w2s: [w2({ b1: 210500 })], deductions: { carLoanInterest: 5000 } }), 'S1A'), 2800, 'car loan interest $200 for each started $1,000 over $200,000', 1e-9);
+  approx(amt(run({ w2s: [w2({ b1: 410500 })], credits: { childrenUnder17: 2 } }), '19'), 4400 - 550, 'child credit less $50 a step over $400,000', 1e-9);
+  r = run({ w2s: [w2({ b1: 120000 })], deductions: { mortgageInterest: 40000 } }, { myAge: 70, spouseAge: 70, myBirthYear: 1956, spouseBirthYear: 1956 });
+  eq(r.lines['12'].which, 'itemized', 'a couple over 65 who itemize');
+  eq(amt(r, 'S1A'), 12000, 'still get the senior deduction');
+
+  // Forms land on their lines.
+  r = run({ w2s: [w2({ b1: 80000 })], forms: [
+    { type: '1099int', boxes: { interest: 900, usBonds: 100, federalWithheld: 50, foreignTax: 5 } },
+    { type: '1099div', boxes: { ordinary: 2000, qualified: 1500, capitalGain: 700, reit: 200, foreignTax: 30 } },
+    { type: '1099b', boxes: { shortTerm: -200, longTerm: 1000 } },
+    { type: '1099r', kind: 'plan', boxes: { taxable: 5000, federalWithheld: 500 } },
+    { type: '1098', boxes: { interest: 7000, points: 100, propertyTax: 900 } }] });
+  [['2b', 1000], ['3a', 1500], ['3b', 2000], ['7', 1500], ['5b', 5000], ['20', 35], ['25', 550]].forEach(([k, v]) => eq(amt(r, k), v, `forms: line ${k}`));
+  eq(r.schedules.A.mortgageInterest, 7100, 'and Schedule A');
+  approx(r.qbi.deduction, 40, 'REIT dividends earn the 20% deduction', 1e-9);
+
+  // A W-2 replaces the paychecks it names, and only those.
+  const pay = (id) => ({ id, owner: 'me', asOfDate: '2025-12-31', payFrequency: 'biweekly', ytd: { grossPay: 50000 }, remainder: { payPeriodsRemaining: 0 } });
+  eq(amt(run({ payroll: [pay(1), pay(2)], w2s: [w2({ b1: 51000 }, { payrollId: 1 })] }), '1a'), 101000, 'a W-2 replaces its own paychecks');
+}
+
+section('P167 — Alabama Form 40, line by line');
+{
+  const pi = { ...engine.DEFAULT_PLAN_INFO, filingStatus: 'married_joint', state: 'Alabama', myAge: 50, spouseAge: 50, myBirthYear: 1976, spouseBirthYear: 1976 };
+  const boxes = { b1: 120000, b2: 14000, b3: 125000, b4: 7750, b5: 125000, b6: 1812.5, b16: 120000, b17: 4400 };
+  const run = (cy, over = {}) => engine.computeTaxReturn(engine.buildTaxSituation({ taxYear: 2025, payroll: [], w2s: [{ id: 1, owner: 'me', boxes }], ...cy }, { ...pi, ...over }));
+  // By hand: federal tax 2,385 + 12% x (88,500 - 23,850) = 10,143. Itemized 2,000 + 9,000
+  // + 9,562.50 of FICA. Taxable 120,000 - 20,562.50 - 10,143 - 3,000 = 86,294.50.
+  let r = run({ deductions: { propertyTax: 2000, mortgageInterest: 9000 } }), f = r.state.form.lines;
+  eq(f['11'].amount, 20562.5, 'FICA tax is an Alabama itemized deduction');
+  approx(f['12'].amount, 10143, 'the federal tax itself is deducted', 1e-9);
+  approx(f['16'].amount, 86294.5, 'taxable income', 1e-9);
+  approx(r.state.tax, 20 + 200 + 0.05 * 80294.5, 'and the tax on it', 1e-6);
+  approx(r.state.balance, r.state.tax - 4400, 'less what was withheld', 1e-6);
+  f = run({ credits: { otherDependents: 2 }, k1s: [{ id: 1, boxes: { b5_interest: 1000 } }], forms: [{ type: '1099int', boxes: { usBonds: 400 } }] }).state.form.lines;
+  eq(f['10'].amount, 121000, 'US bond interest is not taxed by Alabama');
+  eq(f['14'].amount, 600, 'dependents are $300 each over $100,000');
+  // The $6,000 over 65 needs retirement income to exclude.
+  const old = { myAge: 70, spouseAge: 50, myBirthYear: 1956 };
+  eq(run({}, old).state.form.lines['10'].amount, 120000, 'no retirement income, no exclusion');
+  eq(run({ forms: [{ type: '1099r', kind: 'ira', boxes: { taxable: 10000 } }] }, old).state.form.lines['10'].amount, 124000, '$6,000 of an IRA distribution');
+  eq(run({ forms: [{ type: '1099r', kind: 'pension', boxes: { taxable: 10000 } }] }).state.form.lines['10'].amount, 120000, 'an employer pension is exempt');
+  eq(run({ forms: [{ type: '1099r', kind: 'plan', boxes: { taxable: 10000 } }] }).state.form.lines['10'].amount, 130000, 'a 401(k) is not');
+  // Net investment income tax joins the federal deduction, per the booklet.
+  r = run({ otherIncome: { taxableInterest: 200000 } });
+  approx(r.state.form.lines['12'].amount, r.lines['22'].amount + r.schedules.two.niit, 'line 22 plus Form 8960', 1e-6);
+  gt(r.schedules.two.niit, 0, 'with some to add');
+}
+
+section('P168 — reading tax forms, and a year already filed');
+{
+  const { W2, items } = require('./paystub-fixture.cjs');
+  const read = engine.parseTaxDocument([items(W2)]);
+  eq(read.docs.map(d => d.type).join(), 'w2', 'a W-2 is recognised');
+  eq(read.year, 2025, 'with its year');
+  const d = read.docs[0];
+  eq(d.issuer, 'Example Widgets LLC', 'and employer');
+  eq(JSON.stringify(Object.entries(d.boxes).sort()), JSON.stringify(Object.entries({ b1: 120000, b2: 14000, b3: 125000, b4: 7750, b5: 125000, b6: 1812.5, b16: 119000, b17: 4400, b19: 600 }).sort()),
+    'every box lands in place, and box 12 is not mistaken for one of them');
+  ok(engine.taxFormCheck('w2', d.boxes).agrees, 'its own taxes agree with its wages');
+  ok(!engine.taxFormCheck('w2', { ...d.boxes, b5: 152000 }).agrees, 'a misread wage does not');
+  const k1 = [['Schedule K-1 (Form 1065) 2025', 40, 30], ["B Partnership's name, address, city", 40, 60], ['Sample Partners LP', 44, 73],
+    ['1', 300, 60], ['Ordinary business income (loss)', 316, 60], ['41,250.', 330, 73], ['2', 300, 86], ['Net rental real estate income (loss)', 316, 86], ['(3,100)', 330, 99],
+    ['5', 300, 112], ['Interest income', 316, 112], ['75', 330, 125], ['13', 300, 140], ['Other deductions', 316, 140], ['A', 300, 154], ['300', 330, 154], ['W', 300, 168], ['450', 330, 168],
+    ['19', 300, 300], ['Distributions', 316, 300], ['A', 300, 314], ['20,000', 330, 314],
+    ['Section 199A information', 40, 500], ['Ordinary income (loss)', 40, 514], ['41,250', 400, 514], ['W-2 wages', 40, 528], ['120,000', 400, 528]];
+  const k = engine.parseTaxDocument([items(k1)]).docs[0];
+  eq(k.type, 'k1p', 'a partnership K-1');
+  [['b1_ordinaryBusiness', 41250], ['b2_rental', -3100], ['b5_interest', 75], ['b13_deductions', 450], ['b19_distributions', 20000], ['b20z_qbi', 41250], ['b20z_w2Wages', 120000]]
+    .forEach(([key, v]) => eq(k.boxes[key], v, `K-1 ${key}`));
+  eq(k.notes[0].amount, 300, 'charitable gifts are set aside for Schedule A');
+  eq(engine.parseTaxDocument([items([['Holiday newsletter', 40, 40]])]).docs.length, 0, 'anything else reads as nothing');
+  eq(engine.parseTaxDocument([]).docs.length, 0, 'nor does an empty file');
+
+  const pi = { ...engine.DEFAULT_PLAN_INFO, filingStatus: 'married_joint', state: 'Texas' };
+  const now = { taxYear: 2026, payroll: [], k1s: [], otherIncome: { taxableInterest: 100 }, estimatedPayments: {}, priorYearReturn: { agi: null, totalTax: null } };
+  let past = engine.addPastTaxYear(now, 2025);
+  eq(past.taxYear, 2025, 'last year opens blank');
+  ok(past.otherYears[2026].otherIncome.taxableInterest === 100, 'keeping this year');
+  eq(engine.switchTaxYear(past, 2026, pi).priorYearReturn.agi, null, 'a blank year sets no safe harbor');
+  past = { ...past, w2s: [{ id: 1, owner: 'me', boxes: { b1: 250000 } }] };
+  eq(engine.switchTaxYear(past, 2026, pi).priorYearReturn.agi, 250000, 'a filled one does');
+  eq(engine.switchTaxYear({ ...past, filedReturn: { 11: 251000, 24: 40000 } }, 2026, pi).priorYearReturn.totalTax, 40000, 'and the filed return beats it');
+  eq(engine.addPastTaxYear(now, 2024).taxYear, 2026, 'no year without its tables');
+  const next = engine.startNextTaxYear({ ...past, otherYears: undefined, forms: [{ type: '1099int', boxes: { interest: 500 } }] }, pi);
+  eq(next.otherIncome.taxableInterest, 500, 'form amounts become next year’s estimate');
+  eq(next.w2s.length + next.forms.length, 0, 'and the forms stay with their year');
 }
 
 section('P165 — QBI from boxes 1 and 2 until box 20Z arrives');
