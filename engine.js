@@ -5096,11 +5096,13 @@ const routeK1 = (k1) => {
 // Returns the allowed loss, any §731 capital gain, the closing basis, and the
 // amount of loss suspended for lack of basis (a separate limitation from §469 —
 // a loss can clear §704(d) and still be trapped by passive-activity rules).
-const applyPartnerBasis = ({ basisStart = 0, income = 0, distributions = 0, loss = 0 }) => {
+const applyPartnerBasis = ({ basisKnown = true, basisStart = 0, income = 0, distributions = 0, loss = 0 }) => {
   let basis = n_(basisStart) + Math.max(0, n_(income));
   const dist = Math.max(0, n_(distributions));
   // §731(a)(1): cash out beyond basis is gain from the sale of the interest.
-  const section731Gain = Math.max(0, dist - basis);
+  // With no starting basis entered there is no telling, so nothing is taxed.
+  const beyondBasis = Math.max(0, dist - basis);
+  const section731Gain = basisKnown ? beyondBasis : 0;
   basis = Math.max(0, basis - dist);
   // §704(d): loss allowed only to the extent of remaining basis.
   const lossClaimed = Math.max(0, n_(loss));
@@ -5110,6 +5112,7 @@ const applyPartnerBasis = ({ basisStart = 0, income = 0, distributions = 0, loss
   return {
     basisEnd: basis,
     section731Gain,
+    beyondIncome: basisKnown ? 0 : beyondBasis,
     lossAllowed,
     lossSuspendedForBasis,
   };
@@ -5427,7 +5430,8 @@ const computeAlabamaForm40 = ({ base = 0, retirement = 0, ages = [], wages = 0, 
   const itemized = {
     medical: Math.max(0, n_(ded.medicalExpenses) - Math.max(0, agi) * ALABAMA_MEDICAL_FLOOR),
     propertyTax: n_(ded.propertyTax),
-    fica: Math.max(0, n_(w2.ficaWithheld) - n_(w2.excessSocialSecurity)),
+    // What comes back as a federal payment is not deducted here as well.
+    fica: Math.max(0, n_(w2.ficaWithheld) - n_(w2.excessSocialSecurity) - n_(w2.additionalMedicareWithheld)),
     localTax: n_(w2.localTax),
     interest: n_(ded.mortgageInterest) + carLoanAllowed(ded.carLoanInterest, agi, filingStatus),
     charity: n_(ded.charitableCash) + n_(ded.charitableNonCash),
@@ -5439,7 +5443,8 @@ const computeAlabamaForm40 = ({ base = 0, retirement = 0, ages = [], wages = 0, 
   const exemption = ALABAMA_PERSONAL_EXEMPTION[filingStatus] ?? 1500;
   const dependentExemption = dependents * (agi <= 50000 ? 1000 : agi <= 100000 ? 500 : 300);
   const taxable = Math.max(0, agi - deduction - federal - exemption - dependentExemption);
-  const tax = applyStateBrackets(taxable, ALABAMA_TAX_BRACKETS[filingStatus] || ALABAMA_TAX_BRACKETS.single, 1);
+  // Over $100,000 the booklet's worksheet starts from the table's last row, $2 less.
+  const tax = applyStateBrackets(taxable, ALABAMA_TAX_BRACKETS[filingStatus] || ALABAMA_TAX_BRACKETS.single, 1) - (taxable > 100000 ? 2 : 0);
   const L = (label, amount) => ({ label, amount: Math.round(amount * 100) / 100 });
   return {
     tax, taxable, itemized, standard, which: itemized.total > standard ? 'itemized' : 'standard',
@@ -5518,7 +5523,7 @@ const computeTaxReturn = (situation = {}) => {
                            + Math.max(0, r.shortTermGain) + Math.max(0, r.longTermGain);
     const lossItems = Math.max(0, -r.scheduleE);
     const basis = applyPartnerBasis({
-      basisStart: n_(k1.basisStart),
+      basisStart: n_(k1.basisStart), basisKnown: k1.basisStart !== null,
       income: totalIncomeItems,
       distributions: r.distributions,
       loss: lossItems,
@@ -5542,6 +5547,10 @@ const computeTaxReturn = (situation = {}) => {
     if (basis.lossSuspendedForBasis > 0) {
       diagnostics.push({ severity: 'warning', code: 'basis-limited',
         message: `${k1.label || 'K-1'}: $${Math.round(basis.lossSuspendedForBasis).toLocaleString()} of loss exceeds your outside basis and is suspended under §704(d).` });
+    }
+    if (basis.beyondIncome > 0) {
+      diagnostics.push({ severity: 'warning', code: 'basis-needed',
+        message: `${k1.label || 'K-1'}: you received $${Math.round(basis.beyondIncome).toLocaleString()} more than this year's income. Enter your basis at the start of the year; anything beyond it is taxable gain.` });
     }
     if (basis.section731Gain > 0) {
       diagnostics.push({ severity: 'warning', code: 'section-731-gain',
@@ -5600,7 +5609,7 @@ const computeTaxReturn = (situation = {}) => {
   // ── Step 5: Schedule 1 Part II adjustments ────────────────────────────────
   const scheduleSE = computeScheduleSE(k1SEEarnings, n_(w2.socialSecurityWages), yearsFromNow, inflationRate);
   const adjustments = n_(adj.deductibleIRA) + n_(adj.hsaDeduction)
-                    + n_(adj.studentLoanInterest) + n_(adj.other)
+                    + n_(adj.studentLoanInterest) + n_(adj.educator) + n_(adj.other)
                     + scheduleSE.deductibleHalf;
 
   const agi = totalIncome - adjustments;
@@ -5655,6 +5664,12 @@ const computeTaxReturn = (situation = {}) => {
     }
   }
 
+  const shortBy = standardTotal - itemizedTotal;
+  if (mode === 'standard' && shortBy > 0 && shortBy < 3000 && !n_(ded.stateTaxOther) && state !== 'None') {
+    diagnostics.push({ severity: 'info', code: 'itemizing-close',
+      message: `Itemizing falls $${Math.ceil(shortBy).toLocaleString()} short of the standard deduction. If you paid state tax this year with last year's return, enter it under Other state tax paid: it counts.` });
+  }
+
   // ── Step 7: §199A ─────────────────────────────────────────────────────────
   const taxableBeforeQBI = Math.max(0, agi - deductionTaken - additionalDeductions);
   const netCapitalGain = schedD.preferentialGain + qualifiedDividends;
@@ -5693,8 +5708,9 @@ const computeTaxReturn = (situation = {}) => {
   // an actively-managed interest escapes.
   const passiveForNIIT = Math.max(0, pal.netPassiveToAGI);
   const netInvestmentIncome = taxableInterest + ordinaryDividends
-                            + Math.max(0, schedD.reportedOnLine7) + passiveForNIIT + Math.max(0, k1Royalties);
-  const niit = calculateNIIT(netInvestmentIncome, agi, filingStatus);
+                            // Form 8960 line 5a takes a capital loss as far as line 7 does.
+                            + schedD.reportedOnLine7 + passiveForNIIT + Math.max(0, k1Royalties);
+  const niit = calculateNIIT(Math.max(0, netInvestmentIncome), agi, filingStatus);
 
   const addlMedicareThreshold = FICA_ADDITIONAL_MEDICARE_THRESHOLD[filingStatus]
                              ?? FICA_ADDITIONAL_MEDICARE_THRESHOLD.married_joint;
@@ -5726,7 +5742,11 @@ const computeTaxReturn = (situation = {}) => {
   const planDistributions = Math.min(pensions, n_(inc.planDistributions));
   const stateBase = agi - n_(inc.usBondInterest) + n_(w2.stateWageDifference);
   const alabama = state === 'Alabama' ? computeAlabamaForm40({
-    base: stateBase + scheduleSE.deductibleHalf + n_(adj.studentLoanInterest) - taxableSS - (pensions - planDistributions),
+    // Alabama has no educator or student loan deduction, and takes each year's
+    // whole gain or loss, with nothing carried in and no $3,000 limit.
+    base: stateBase + scheduleSE.deductibleHalf + n_(adj.studentLoanInterest) + n_(adj.educator) - taxableSS - (pensions - planDistributions)
+      + (n_(inc.shortTermGain) + k1STCG + n_(inc.longTermGain) + k1LTCG + section731Gain - schedD.reportedOnLine7)
+      - Math.min(Math.max(0, n_(adj.stateCollegeSavings)), filingStatus === 'married_joint' ? 10000 : 5000),
     retirement: iraDistributions + planDistributions, ages: [ageOf(0), ageOf(1)],
     wages: wages + n_(w2.stateWageDifference), interestAndDividends: taxableInterest + ordinaryDividends - n_(inc.usBondInterest),
     ded, w2, federalTax: taxAfterCredits, niit,
@@ -5981,7 +6001,7 @@ const paystubLines = (pages = [], alsoNumber = null) => pages.flatMap((items, pa
     let at = 0, m;
     const push = (from, to) => { if (to > from) parts.push({ text: paystubText(i.str.slice(from, to)), x: i.x + from * ch, x2: i.x + to * ch, y: i.y }); };
     while ((m = re.exec(i.str))) {
-      if (m.index > 0 && !/\s/.test(i.str[m.index - 1])) continue;
+      if (m.index > 0 && !/\s/.test(i.str[m.index - 1]) && !/\.\.$/.test(i.str.slice(0, m.index))) continue;
       push(at, m.index); push(m.index, m.index + m[0].length); at = m.index + m[0].length;
     }
     push(at, i.str.length);
@@ -6293,7 +6313,9 @@ const TAX_FORMS = {
     ['gross', '1 — Gross distribution', /gross distribution/i], ['taxable', '2a — Taxable amount', /(2a[ .-]*)?taxable amount(?!.*not determined)/i],
     [null, '', /not determined/i], [null, '', /capital gain/i], ['federalWithheld', '4 — Federal tax withheld', /federal income tax/i],
     [null, '', /employee contributions/i], [null, '', /net unrealized/i], [null, '', /percentage of total/i], [null, '', /allocable to irr/i],
-    ['stateWithheld', '14 — State tax withheld', /state tax with/i], [null, '', /state distribution/i], [null, '', /local (tax|distribution)/i]] },
+    ['stateWithheld', '14 — State tax withheld', /state tax with/i], [null, '', /state distribution/i], [null, '', /local (tax|distribution)/i],
+    // Box 2a of an IRA form includes after-tax money; Form 8606 takes it out.
+    ['afterTax', 'After-tax money in it (IRA only, Form 8606)', null]] },
   '1098': { title: '1098', is: /\b1098\b(?!-[a-z])/i, money: true, issuer: /recipient'?s\/lender'?s name/i, fields: [
     ['interest', '1 — Mortgage interest', /mortgage interest received/i], [null, '', /outstanding mortgage/i], [null, '', /refund of overpaid/i],
     [null, '', /mortgage insurance/i], ['points', '6 — Points paid', /points paid/i], ['propertyTax', '10 — Property tax', /(real estate|property) tax|^(10 )?other$/i]] },
@@ -6312,8 +6334,19 @@ const taxFormNumber = (text, moneyOnly) => {
   const v = parseFloat(m[2].replace(/,/g, '') + (m[3] || ''));
   return m[1] || m[4] ? -v : v;
 };
-const readTaxForm = (type, lines) => {
+const readTaxForm = (type, allLines) => {
   const def = TAX_FORMS[type];
+  // A K-1 arrives with worksheets and a state copy that reuse its wording, so
+  // only the page that looks most like the form itself is read.
+  let lines = allLines;
+  if (/^k1/.test(type)) {
+    const seen = {};
+    allLines.forEach(l => l.cells.forEach(c => def.fields.forEach(([key, , find], at) => {
+      if (key && find && find.test(c.text)) (seen[l.page] = seen[l.page] || new Set()).add(at);
+    })));
+    const page = Object.keys(seen).sort((a, b) => seen[b].size - seen[a].size || a - b)[0];
+    lines = allLines.filter(l => String(l.page) === page);
+  }
   const labels = [], numbers = [];
   lines.forEach((line, row) => line.cells.forEach((c, i) => {
     const ch = (c.x2 - c.x) / Math.max(1, c.text.length);
@@ -6324,14 +6357,15 @@ const readTaxForm = (type, lines) => {
     // One or two bare digits are an amount only when no words follow them: a box
     // number always has its label beside it.
     if (v === null && !def.money && /^\(?-?\d{1,2}\)?$/.test(text) && !(line.cells[i + 1] && line.cells[i + 1].x - c.x2 < 40)
-      && lines[row - 1] && c.x2 - c.x < 40) v = /[(-]/.test(text) ? -parseInt(text.replace(/\D/g, ''), 10) : parseInt(text, 10);
+      && lines[row - 1] && c.x2 - c.x < 40
+      && ![lines[row - 1], lines[row + 1]].some(o => o && o.page === line.page && Math.abs(o.y - line.y) <= 5 && o.cells.some(q => q.x > c.x && q.x - c.x2 < 40))) v = /[(-]/.test(text) ? -parseInt(text.replace(/\D/g, ''), 10) : parseInt(text, 10);
     if (v !== null) { numbers.push({ v, code, row, page: line.page, y: line.y, x: c.x, x2: c.x2 }); return; }
     def.fields.forEach(([key, , find, codes], at) => {
       const m = find && c.text.match(find);
       if (m) labels.push({ key, codes, at, page: line.page, y: line.y, x: c.x + m.index * ch, x2: c.x2 });
     });
   }));
-  const found = {}, notes = [];
+  const found = {}, notes = [], spare = [];
   numbers.forEach(n => {
     const mid = (n.x + n.x2) / 2;
     // Beside: the closest label to the left on this line. Beneath: the closest
@@ -6343,11 +6377,17 @@ const readTaxForm = (type, lines) => {
       .sort((a, b) => (Math.abs(a.y - b.y) > 8 ? b.y - a.y : (a.x - 6 > mid) - (b.x - 6 > mid) || b.x - a.x))[0];
     const near = beside && n.x - beside.x2 > -2 && n.x - beside.x2 < 40 && !(above && above.x > beside.x2);
     const l = near ? beside : above || (def.money ? beside : null);
-    if (!l || !l.key) return;
+    if (!l || !l.key) { spare.push(n); return; }
     if (l.codes && !(n.code && l.codes.test(n.code))) return;
     // Cash and property gifts in the deductions box go to Schedule A instead.
     if (l.codes === null && /^[A-G]$/.test(n.code || '')) { notes.push({ kind: 'charity', amount: Math.abs(n.v) }); return; }
     (found[l.key] = found[l.key] || []).push(n);
+  });
+  // Some payrolls print the state boxes with the amount over its label.
+  if (type === 'w2') spare.forEach(n => {
+    const mid = (n.x + n.x2) / 2;
+    const l = labels.filter(q => q.page === n.page && q.y - n.y > 4 && q.y - n.y <= 14 && q.x <= mid && mid - q.x < 120).sort((a, b) => b.x - a.x)[0];
+    if (l && /^b1[679]$/.test(l.key || '') && !(found[l.key] || []).some(f => !f.under)) (found[l.key] = found[l.key] || []).push({ ...n, under: true });
   });
   const boxes = {}, unsure = [];
   Object.entries(found).forEach(([k, list]) => {
@@ -6365,7 +6405,7 @@ const readTaxForm = (type, lines) => {
       for (const line of lines.slice(i + 1, i + 6)) {
         if (line.page !== lines[i].page || line.y - lines[i].y > 45) break;
         const c = line.cells.find(q => Math.abs(q.x - h.x) < 45);
-        if (c && /[a-z]{2}/i.test(c.text) && !/province|country|zip|telephone|street|code|\d-\d{4}/i.test(c.text)) { issuer = c.text.slice(0, 60); break; }
+        if (c && /[a-z]{2}/i.test(c.text) && !/province|country|zip|telephone|street|code|\d-\d{4}/i.test(c.text)) { issuer = c.text.replace(/ as agent for$/i, '').slice(0, 60); break; }
       }
     }
   }
@@ -6374,14 +6414,21 @@ const readTaxForm = (type, lines) => {
 const parseTaxDocument = (pages = []) => {
   const lines = paystubLines(pages, (t) => taxFormNumber(t) !== null);
   const all = lines.map(l => l.cells.map(c => c.text).join(' ')).join('\n');
-  const year = (all.match(/(?:calendar year|tax year|statement|form 1099\S*|w-2)\D{0,40}\b(20[2-3]\d)\b/i) || all.match(/\b(20[2-3]\d)\b/) || [])[1];
+  // The tax year is printed on its own. Other years on the page are revision and
+  // printing dates.
+  const alone = lines.flatMap(l => l.cells.map(c => c.text)).find(t => /^20[2-3]\d$/.test(t));
+  const dated = all.replace(/\(rev[^)]*\)/gi, '').replace(/\d{1,2}\/\d{1,2}\/\d{2,4}/g, '');
+  const year = alone || (dated.match(/(?:calendar year|tax year|statement|form 1099\S*|w-2)\D{0,40}\b(20[2-3]\d)\b/i) || dated.match(/\b(20[2-3]\d)\b/) || [])[1];
   const types = /schedule k-?1/i.test(all) ? [TAX_FORMS.k1s.is.test(all) ? 'k1s' : TAX_FORMS.k1p.is.test(all) ? 'k1p' : null].filter(Boolean)
     : ['ssa1099', '1099int', '1099div', '1099r', '1098', 'w2'].filter(t => TAX_FORMS[t].is.test(all));
   const docs = types.map(t => readTaxForm(t, lines)).filter(d => Object.values(d.boxes).some(v => v));
   docs.forEach(d => {
     d.year = year ? Number(year) : null;
     if (d.type === '1099r') {
-      d.kind = /ira\W{0,6}(sep|simple)[\s\S]{0,200}\bX\b/i.test(all) ? 'ira' : 'plan';
+      // The IRA/SEP/SIMPLE tick sits under its own label, near other ticks.
+      const near = lines.flatMap(l => l.cells.filter(c => /\bira ?\//i.test(c.text)).map(c => ({ page: l.page, y: l.y, x: c.x, x2: c.x2 })));
+      d.kind = near.some(h => lines.some(l => l.page === h.page && l.y - h.y > -3 && l.y - h.y < 40
+        && l.cells.some(c => /^x$/i.test(c.text) && c.x > h.x - 12 && c.x < h.x2 + 25))) ? 'ira' : 'plan';
       if (d.boxes.taxable === undefined) d.boxes.taxable = 0;
     }
     if (!/^k1/.test(d.type)) return;
@@ -6390,16 +6437,39 @@ const parseTaxDocument = (pages = []) => {
       && lines.slice(i, i + 40).some(q => /w-?2 wages/i.test(q.cells.map(c => c.text).join(' '))));
     if (start < 0) return;
     let qbi = null;
-    lines.slice(start, start + 45).forEach(l => {
-      const text = l.cells.map(c => c.text).join(' ');
+    const known = /w-?2 wages|ubia|unadjusted basis|ordinary (business )?income|rental income|qualified business income|\bqbi\b/i;
+    const words = (l) => (l ? l.cells.map(c => c.text).filter(t => taxFormNumber(t) === null).join(' ') : '');
+    const part = lines.slice(start, start + 45).filter(l => l.page === lines[start].page);
+    part.forEach((l, i) => {
       const v = l.cells.map(c => taxFormNumber(c.text)).filter(x => x !== null).pop();
       if (v === undefined) return;
+      // A label can be split over the lines above and below its amount.
+      const beside = (q) => (q && Math.abs(q.y - l.y) < 14 && !q.cells.some(c => taxFormNumber(c.text) !== null) ? words(q) : '');
+      const text = known.test(words(l)) ? words(l) : `${beside(part[i - 1])} ${words(l)} ${beside(part[i + 1])}`.replace(/\s+/g, ' ');
       if (/w-?2 wages/i.test(text)) d.boxes.b20z_w2Wages = d.boxes.b20z_w2Wages ?? v;
       else if (/ubia|unadjusted basis/i.test(text)) d.boxes.b20z_ubia = d.boxes.b20z_ubia ?? v;
       else if (/ordinary (business )?income|rental income|^\W*(qbi|qualified business income)\b/i.test(text)) qbi = (qbi || 0) + v;
     });
     if (qbi !== null) d.boxes.b20z_qbi = qbi;
   });
+  docs.filter(d => /^k1/.test(d.type)).forEach(d => {
+    // Some preparers attach a basis worksheet, which gives the starting basis.
+    const row = lines.find(l => /adjusted basis from preceding year/i.test(l.cells.map(c => c.text).join(' ')));
+    const v = row && row.cells.map(c => taxFormNumber(c.text)).filter(x => x !== null).pop();
+    if (Number.isFinite(v)) d.basisStart = v;
+  });
+  // A brokerage statement sums its sales in rows. A row counts only when its own
+  // gain agrees with its proceeds, cost and disallowed wash sales.
+  const sales = { shortTerm: 0, longTerm: 0 };
+  lines.forEach(l => {
+    const kind = (l.cells.map(c => c.text).join(' ').match(/^(short|long)-term transactions/i) || [])[1];
+    const v = l.cells.map(c => paystubNumber(c.text)).filter(x => x !== null);
+    if (kind && v.length >= 5 && (Math.abs(v[0] - v[1] + v[3] - v[4]) < 1.5 || Math.abs(v[0] - v[1] - v[4]) < 1.5)) sales[`${kind.toLowerCase()}Term`] += v[4];
+  });
+  if (sales.shortTerm || sales.longTerm) {
+    const r2 = (x) => Math.round(x * 100) / 100;
+    docs.push({ type: '1099b', boxes: { shortTerm: r2(sales.shortTerm), longTerm: r2(sales.longTerm) }, unsure: [], notes: [], issuer: docs[0] ? docs[0].issuer : '', year: year ? Number(year) : null });
+  }
   return { docs, year: year ? Number(year) : null };
 };
 // A W-2 carries its own arithmetic: Social Security is 6.2% of box 3 and Medicare
@@ -6472,6 +6542,7 @@ const startNextTaxYear = (cy, pi) => {
   });
   // What the forms showed becomes the estimate until next year's forms arrive.
   const seen = buildTaxSituation(cy, pi);
+  const done = computeTaxReturn(seen);
   const typed = cy.otherIncome || {};
   const other = { ...typed, ...['taxableInterest', 'taxExemptInterest', 'ordinaryDividends', 'qualifiedDividends', 'pensions', 'iraDistributions', 'socialSecurityBenefits']
     .reduce((o, k) => (seen.income[k] || typed[k] !== undefined ? { ...o, [k]: seen.income[k] } : o), {}) };
@@ -6480,9 +6551,12 @@ const startNextTaxYear = (cy, pi) => {
     .reduce((o, k) => (seen.deductions[k] || kept[k] !== undefined ? { ...o, [k]: seen.deductions[k] } : o), {}) };
   return {
     ...finished, taxYear, payroll,
-    k1s: (cy.k1s || []).map(k => ({ ...k, boxes: { ...(k.boxes || {}) } })),
+    // Basis and unused losses go forward; this year's ending is next year's start.
+    k1s: (cy.k1s || []).map((k, i) => ({ ...k, boxes: { ...(k.boxes || {}) },
+      ...(n_(k.basisStart) > 0 ? { basisStart: Math.round(done.k1s[i].basis.basisEnd) } : {}) })),
     estimatedPayments: { federal: [0, 0, 0, 0], state: [0, 0, 0, 0] },
-    otherIncome: { ...other, shortTermGain: 0, longTermGain: 0, shortTermLossCarryforward: 0, longTermLossCarryforward: 0, otherIncome: 0 },
+    otherIncome: { ...other, shortTermGain: 0, longTermGain: 0, otherIncome: 0,
+      shortTermLossCarryforward: Math.round(done.schedules.D.shortTermCarryforwardEnd), longTermLossCarryforward: Math.round(done.schedules.D.longTermCarryforwardEnd) },
     deductions, w2s: [], forms: [], filedReturn: {},
     priorYearReturn: priorReturnFrom(cy, pi),
     otherYears: { ...(otherYears || {}), [cy.taxYear]: finished },
@@ -7260,7 +7334,8 @@ const buildTaxSituation = (cy = {}, pi = {}, opts = {}) => {
       longTermGain: n_(other.longTermGain) + form('1099b', 'longTerm') + form('1099div', 'capitalGain'),
       shortTermLossCarryforward: n_(other.shortTermLossCarryforward),
       longTermLossCarryforward: n_(other.longTermLossCarryforward),
-      iraDistributions: n_(other.iraDistributions) + form('1099r', 'taxable', isIRA),
+      iraDistributions: n_(other.iraDistributions) + (cy.forms || []).filter(f => f.type === '1099r' && isIRA(f))
+        .reduce((s, f) => s + Math.max(0, n_((f.boxes || {}).taxable) - n_((f.boxes || {}).afterTax)), 0),
       pensions: n_(other.pensions) + form('1099r', 'taxable', isEmployer),
       planDistributions: form('1099r', 'taxable', isPlan),
       socialSecurityBenefits: n_(other.socialSecurityBenefits) + form('ssa1099', 'benefits'),
@@ -7276,6 +7351,8 @@ const buildTaxSituation = (cy = {}, pi = {}, opts = {}) => {
       hsaDeduction: n_((cy.adjustments || {}).hsaDirectContribution),
       deductibleIRA: n_((cy.adjustments || {}).deductibleIRA),
       studentLoanInterest: n_((cy.adjustments || {}).studentLoanInterest),
+      educator: n_((cy.adjustments || {}).educator),
+      stateCollegeSavings: n_((cy.adjustments || {}).stateCollegeSavings),
       other: n_((cy.adjustments || {}).other) + form('1099int', 'penalty'),
     },
     deductions: { ...ded,

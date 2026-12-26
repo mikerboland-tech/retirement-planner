@@ -655,7 +655,7 @@ const newK1Row = () => ({
   id: Date.now() + Math.random(),
   label: '', entityType: 'partnership',
   isPassive: true, materiallyParticipates: false,
-  basisStart: 0, suspendedLossCarryforward: 0,
+  basisStart: null, suspendedLossCarryforward: 0,
   boxes: { b1_ordinaryBusiness: 0, b2_rental: 0, b5_interest: 0,
            b6a_ordinaryDiv: 0, b6b_qualifiedDiv: 0,
            b8_shortTermGain: 0, b9a_longTermGain: 0, b13_deductions: 0,

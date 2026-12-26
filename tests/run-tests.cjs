@@ -17642,6 +17642,65 @@ section('P168 — reading tax forms, and a year already filed');
   eq(next.w2s.length + next.forms.length, 0, 'and the forms stay with their year');
 }
 
+section('P169 — what a real return taught: capital losses, basis, Alabama and form layouts');
+{
+  const pi = { ...engine.DEFAULT_PLAN_INFO, filingStatus: 'married_joint', state: 'Alabama', myAge: 50, spouseAge: 50, myBirthYear: 1976, spouseBirthYear: 1976 };
+  const base = { taxYear: 2025, payroll: [], w2s: [{ id: 1, owner: 'me', boxes: { b1: 260000, b3: 176100, b4: 10918.2, b5: 260000, b6: 4310, b16: 260000 } }] };
+  const run = (cy) => engine.computeTaxReturn(engine.buildTaxSituation({ ...base, ...cy }, pi));
+  const plain = run({ otherIncome: { taxableInterest: 5000 } });
+  const loss = run({ otherIncome: { taxableInterest: 5000, shortTermGain: 1000, shortTermLossCarryforward: 3000 } });
+  approx(plain.schedules.two.niit - loss.schedules.two.niit, 0.038 * 2000, 'a capital loss lowers net investment income (Form 8960 line 5a)', 1e-6);
+  eq(run({ otherIncome: { taxableInterest: 1000, shortTermGain: -9000 } }).schedules.two.niit, 0, 'but never below zero');
+  // Alabama taxes the year's $1,000 gain; the federal carryover does not follow.
+  eq(loss.state.form.lines['10'].amount - plain.state.form.lines['10'].amount, 1000, 'Alabama ignores a loss carried in');
+  eq(run({ otherIncome: { shortTermGain: -9000 } }).state.form.lines['10'].amount, 251000, 'and has no $3,000 limit');
+  approx(plain.state.form.itemized.fica, 10918.2 + 0.0145 * 260000, 'the extra Medicare tax credited federally is not an Alabama deduction', 1e-6);
+  let r = run({ adjustments: { educator: 300, stateCollegeSavings: 12000 } });
+  eq(r.lines['10'].amount, 300, 'educator expenses are a federal adjustment, 529 contributions are not');
+  eq(r.state.form.lines['10'].amount, 250000, 'and the other way round in Alabama, up to $10,000');
+  approx(plain.state.tax, 4918 + 0.05 * (plain.state.form.taxable - 100000), 'the booklet worksheet over $100,000', 1e-6);
+
+  const k = (basisStart) => run({ k1s: [{ id: 1, label: 'LLC', isPassive: true, basisStart, boxes: { b1_ordinaryBusiness: 10000, b19_distributions: 14000 } }] });
+  eq(k(null).lines['7'].amount, 0, 'with no basis entered, cash beyond income is not taxed');
+  ok(k(null).diagnostics.some(d => d.code === 'basis-needed'), 'but the page asks for the basis');
+  eq(k(0).lines['7'].amount, 4000, 'a basis of zero makes it gain');
+  eq(k(1500).lines['7'].amount, 2500, 'and a basis covers its part');
+  const next = engine.startNextTaxYear({ ...base, k1s: [{ id: 1, basisStart: 9000, boxes: { b1_ordinaryBusiness: 10000, b19_distributions: 14000 } }], otherIncome: { longTermGain: -8000 } }, pi);
+  eq(next.k1s[0].basisStart, 5000, 'ending basis starts the next year');
+  eq(next.otherIncome.longTermLossCarryforward, 5000, 'with the loss not yet used');
+
+  const ira = (afterTax) => run({ forms: [{ type: '1099r', kind: 'ira', boxes: { taxable: 6000, afterTax } }] }).lines['4b'].amount;
+  eq(ira(0), 6000, 'an IRA distribution is taxed');
+  eq(ira(5900), 100, 'less after-tax money converted');
+  const close = run({ deductions: { charitableCash: 31000 } }).diagnostics.find(d => d.code === 'itemizing-close');
+  ok(close && /\$500 short/.test(close.message), 'a near miss on itemizing is pointed out');
+
+  const { items } = require('./paystub-fixture.cjs');
+  const read = (...pages) => engine.parseTaxDocument(pages.map(p => items(p)));
+  // State boxes with the amount above its label.
+  let d = read([['W-2 Wage and Tax Statement', 40, 30], ['2025', 300, 30], ['1 Wages, tips, other comp.', 146, 59], ['50,000.00', 192, 66],
+    ['5 Medicare wages and tips', 146, 95], ['55,000.00', 192, 102], ['54,000.00', 192, 324], ['2,100.00', 310, 324], ['16 State Wages, tips, etc.', 155, 333], ['17 State income tax', 295, 333]]).docs[0];
+  eq(`${d.boxes.b1} ${d.boxes.b5} ${d.boxes.b16} ${d.boxes.b17}`, '50000 55000 54000 2100', 'state boxes printed over their labels');
+  // A K-1 whose later pages repeat its wording.
+  const front = [['Schedule K-1 (Form 1065)', 40, 30], ['2025', 300, 30], ['1', 300, 60], ['Ordinary business income (loss)', 316, 60], ['8,200', 330, 74],
+    ['Net rental real estate income (loss)', 316, 90], ['Interest income', 316, 120], ['4', 431, 134], ['Net short-term capital gain (loss)', 316, 345], ['19', 440, 359], ['Distributions', 454, 356], ['A', 450, 371], ['9,000', 520, 371]];
+  const work = [['Partner basis worksheet', 40, 30], ['Adjusted Basis from preceding year', 60, 60], ['1,250', 550, 60], ['Ordinary Income (Sch K-1, Line 1)', 60, 90], ['8,200', 550, 90], ['Other deductions (Sch K-1, Line 13)', 60, 120], ['77,000', 330, 134]];
+  const qbi = [['Section 199A information', 40, 30], ['Ordinary Business', 40, 101], ['8,200', 180, 108], ['Income (Loss)', 40, 113], ['W-2 Wages', 40, 150], ['30,000', 180, 150],
+    ['Unadjusted Basis', 40, 170], ['Immediately After', 40, 180], ['64,000', 180, 180], ['Acquisition', 40, 190]];
+  d = read(front, qbi, work).docs[0];
+  eq(JSON.stringify(Object.entries(d.boxes).filter(([, v]) => v).sort()), JSON.stringify(Object.entries({ b1_ordinaryBusiness: 8200, b5_interest: 4, b19_distributions: 9000, b20z_qbi: 8200, b20z_w2Wages: 30000, b20z_ubia: 64000 }).sort()), 'only the form page fills the boxes');
+  eq(d.basisStart, 1250, 'and the worksheet gives the starting basis');
+  const r99 = (tick) => [['Form 1099-R', 40, 30], ['2025', 300, 30], ['(Rev. January 2024)', 400, 30], ['1 Gross distribution', 200, 60], ['$6,000.00', 210, 73], ['X', 418, 60], ['IRA/', 393, 134], ['SEP/', 393, 141], ...(tick ? [['X', 403, 156]] : [])];
+  eq(read(r99(true)).docs[0].kind, 'ira', 'the IRA box ticked');
+  eq(read(r99(false)).docs[0].kind, 'plan', 'and not, with another box ticked');
+  eq(read([['Form 1099-INT (Rev. 1-2024)', 40, 30], ['1 Interest income', 200, 60], ['12.50', 210, 73], ['01/04/2026', 40, 90]]).year, null, 'revision and print dates are not the tax year');
+  const row = (t, y, v) => [[t, 40, y], ...v.map((x, i) => [x, 360 + i * 70, y])];
+  const broker = read([['2025 TAX REPORTING STATEMENT', 40, 30], ['Form 1099-DIV', 40, 45], ['1a Total Ordinary Dividends ............321.10', 40, 60],
+    ...row('Short-term transactions reported', 200, ['1,000.00', '900.00', '0.00', '25.00', '125.00', '0.00']), ...row('Long-term transactions reported', 220, ['5,000.00', '4,000.00', '0.00', '0.00', '777.00', '0.00'])]).docs;
+  eq(broker[0].boxes.ordinary, 321.1, 'an amount after dot leaders');
+  eq(`${broker[1].type} ${broker[1].boxes.shortTerm} ${broker[1].boxes.longTerm}`, '1099b 125 0', 'sales count only when a row adds up');
+}
+
 section('P165 — QBI from boxes 1 and 2 until box 20Z arrives');
 {
   const ret = (k1) => engine.computeTaxReturn(engine.buildTaxSituation({ taxYear: 2026, payroll: [], otherIncome: { taxableInterest: 60000 },

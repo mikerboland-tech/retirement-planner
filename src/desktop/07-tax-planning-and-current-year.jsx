@@ -603,7 +603,7 @@ function K1Row({ k1, onChange, onDelete, detail }) {
               hint="Caps the §199A deduction once your taxable income passes the threshold." />
             <MoneyField label={`${z} — UBIA of qualified property`} value={b.b20z_ubia} onChange={(v) => setBox('b20z_ubia', v)} />
             <MoneyField label="Your outside basis, start of year" value={k1.basisStart} onChange={(v) => onChange({ ...k1, basisStart: v })}
-              hint="Limits deductible losses (§704(d)); distributions beyond it are taxable gain (§731)." />
+              hint="What you have put in, plus income taxed, less cash taken, up to January 1. It limits losses, and cash beyond it is taxable gain. Type 0 if it is used up; left blank, no gain is counted." />
             <MoneyField label="Suspended passive loss carried in" value={k1.suspendedLossCarryforward} onChange={(v) => onChange({ ...k1, suspendedLossCarryforward: v })} />
           </div>
           {(has20Z || k1.qbiQualifies) && (
@@ -990,6 +990,8 @@ function TaxFormReview({ doc, setDoc, cy, hasSpouse, onUse, onCancel, more }) {
         ))}
       </div>
       <div className="space-y-1.5 text-xs mb-3">
+        {Number.isFinite(doc.basisStart) && <p className="text-slate-300">The attached basis worksheet starts the year at {formatCurrency(doc.basisStart)}. That comes along as your basis. If you bought in for more, change it under Enter boxes.</p>}
+        {doc.type === '1099r' && doc.kind === 'ira' && <p className="text-amber-300">If this was a &ldquo;backdoor&rdquo; Roth conversion, enter the after-tax money from Form 8606. Box 2a usually still counts it as taxable.</p>}
         {check && (check.agrees
           ? <p className="text-emerald-300">The Social Security and Medicare tax match the wages, so those boxes were read correctly.</p>
           : <p className="text-amber-300">The Social Security or Medicare tax does not match the wages. Check boxes 3 to 6.</p>)}
@@ -1230,6 +1232,7 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
     } else if (/^k1/.test(doc.type)) {
       const base = (cy.k1s || []).find(k => k.id === target);
       const next = { ...(base || newK1Row()), entityType: doc.type === 'k1s' ? 'scorp' : 'partnership' };
+      if (Number.isFinite(doc.basisStart)) next.basisStart = doc.basisStart;
       next.label = next.label || doc.issuer; next.boxes = { ...newK1Row().boxes, isSSTB: !!(base && base.boxes && base.boxes.isSSTB), ...boxes };
       set({ k1s: base ? cy.k1s.map(k => (k.id === target ? next : k)) : [...(cy.k1s || []), next] });
     } else set({ forms: [...(cy.forms || []), { id: Date.now() + Math.random(), type: doc.type, issuer: doc.issuer, boxes, ...(doc.kind ? { kind: doc.kind } : {}) }] });
@@ -1571,6 +1574,12 @@ function CurrentYearTab({ snapshotNow, openBackup, detailLevel, sectionVisibilit
             <MoneyField label="Direct HSA (not payroll)" value={cy.adjustments.hsaDirectContribution} onChange={(v) => setIn('adjustments', { hsaDirectContribution: v })}
               hint="Only contributions you made outside payroll. A payroll HSA already came out of Box 1." />
             <MoneyField label="Deductible IRA" value={cy.adjustments.deductibleIRA} onChange={(v) => setIn('adjustments', { deductibleIRA: v })} />
+            <MoneyField label="Educator expenses" value={cy.adjustments.educator} onChange={(v) => setIn('adjustments', { educator: v })}
+              hint="Classroom costs a teacher paid, up to $300 each." />
+            {personalInfo.state === 'Alabama' && (
+              <MoneyField label="Alabama 529 contributions" value={cy.adjustments.stateCollegeSavings} onChange={(v) => setIn('adjustments', { stateCollegeSavings: v })}
+                hint="CollegeCounts 529 or PACT. Alabama deducts up to $10,000 a year on a joint return, $5,000 otherwise." />
+            )}
             <MoneyField label="Other state tax paid" value={cy.deductions.stateTaxOther} onChange={(v) => setIn('deductions', { stateTaxOther: v })}
               hint={`State tax you paid during ${cy.taxYear} that is not withheld or one of the first three payments above: what you owed with last year's return, or a fourth payment made by December 31.`} />
             <MoneyField label="Charitable (property)" value={cy.deductions.charitableNonCash} onChange={(v) => setIn('deductions', { charitableNonCash: v })} />
